@@ -3,7 +3,7 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { Window } from 'happy-dom';
 
-test('publishing saves an exact DingTalk tab in the Vault without any collaboration key', async () => {
+test('publishing distinguishes invalid, document-only and exact DingTalk links', async () => {
     const window = new Window();
     const document = window.document;
     const proto: any = window.HTMLElement.prototype;
@@ -42,9 +42,13 @@ test('publishing saves an exact DingTalk tab in the Vault without any collaborat
     try {
         ui.open({root:'r',current:()=>true});
         const input=document.querySelector('input')!;
+        input.value='https://example.com/not-dingtalk';
+        await btn('确定').onclick();
+        assert.match(document.body.textContent,/这不是有效的钉钉文档链接/);
         input.value='https://alidocs.dingtalk.com/i/nodes/'+'a'.repeat(32);
         await btn('确定').onclick();
-        assert.match(document.body.textContent,/请复制打开目标页签后的钉钉文档链接/);
+        assert.match(document.body.textContent,/这个链接只指向整个文档，未指定要同步的表格页签/);
+        assert.match(document.body.textContent,/打开要同步的表格页签/);
         input.value='https://alidocs.dingtalk.com/i/nodes/'+'a'.repeat(32)+'?sheetId=kgqie6hm';
         await btn('确定').onclick();
         assert.deepEqual(saved,[["r",input.value,[]]]);

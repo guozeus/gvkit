@@ -8,12 +8,17 @@ export type SheetTarget = { root: string; current(): boolean };
 const preciseLink = (value: string): string => {
     const link = value.trim();
     let parsed: URL;
-    try { parsed = new URL(link); } catch { throw Error('请复制打开目标页签后的钉钉文档链接。'); }
-    const sheets = parsed.searchParams.getAll('sheetId');
+    try { parsed = new URL(link); } catch {
+        throw Error('这不是有效的钉钉文档链接。请在钉钉文档中重新复制链接后重试。');
+    }
     if (parsed.origin !== 'https://alidocs.dingtalk.com'
-        || !/^\/i\/nodes\/[a-zA-Z0-9]{32}$/.test(parsed.pathname)
-        || sheets.length !== 1 || !sheets[0] || sheets[0].length > 128
-        || /\s/.test(sheets[0])) throw Error('请复制打开目标页签后的钉钉文档链接。');
+        || !/^\/i\/nodes\/[a-zA-Z0-9]{32}$/.test(parsed.pathname))
+        throw Error('这不是有效的钉钉文档链接。请在钉钉文档中重新复制链接后重试。');
+    const sheets = parsed.searchParams.getAll('sheetId');
+    if (sheets.length === 0)
+        throw Error('这个链接只指向整个文档，未指定要同步的表格页签。请先打开要同步的表格页签，再复制浏览器地址栏中的完整链接。');
+    if (sheets.length !== 1 || !sheets[0] || sheets[0].length > 128 || /\s/.test(sheets[0]))
+        throw Error('这个钉钉文档链接中的表格页签信息无效。请打开要同步的表格页签，复制完整链接后重试。');
     return link;
 };
 
