@@ -197,7 +197,7 @@ export default class GvkitPlugin extends Plugin {
 		registerSyncStatus(this);
 		let sheets!: DingTalkSheets;
 		const arrange = registerArrange(this, target => this.openCollabBoard(target), target => sheets.open(target));
-        sheets = new DingTalkSheets(this, arrange.store, () => this.publishSettings);
+		sheets = new DingTalkSheets(this, arrange.store);
 		registerAutoUpdate(this, () => {
 			arrange.captureForUpdate();
 			(this.app as typeof this.app & { gvkitSettingsDraft?: GvkitSettingsDraft }).gvkitSettingsDraft = this.gvkitSettingsTab?.captureForUpdate() ?? undefined;
@@ -259,7 +259,7 @@ export default class GvkitPlugin extends Plugin {
 		}));
 		this.safeMoves = new SafeMoveManager(this.app);
 		this.publishSettings = new PublishSettings({ loadData: () => this.loadData(), saveData: data => this.saveData(data) });
-		this.gvkitSettingsTab = new GvkitSettingTab(this.app, this, this.fileIds, this.safeMoves, () => this.publishSettings, sheets);
+		this.gvkitSettingsTab = new GvkitSettingTab(this.app, this, this.fileIds, this.safeMoves, () => this.publishSettings);
 		this.addSettingTab(this.gvkitSettingsTab);
 		this.addCommand({
 			id: 'execute-safe-batch-move',

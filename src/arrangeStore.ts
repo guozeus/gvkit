@@ -524,6 +524,14 @@ export class ArrangeStore {
 	sheetSourceReady(root: string): boolean {
 		return !this.unknownRelations && !this.uncertainIds.has(root) && !this.uncertainParents.has(root);
 	}
+	setSheetPublication(id: string, url: string, order: string[]): Promise<void> {
+		return this.serial('setSheetPublication', async () => {
+			const item = this.items.find(value => value.id === id && !value.occurrenceId);
+			if (!item) throw Error('事项已移动或删除，请刷新后重试');
+			await this.patch(id, { dingtalk_sheet: { url, order } });
+			await this.load();
+		});
+	}
 
 	private requireDependencies(id: string): void {
 		if (this.uncertainIds.has(id) || this.uncertainParents.has(id)
