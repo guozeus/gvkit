@@ -4,7 +4,7 @@ import { repeatLabel, type RepeatRule } from './arrangeRepeat';
 import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from './arrangeDatePicker';
 import { ArrangeRewardsView } from './arrangeRewardsView';
 import { REWARD_VALUES, rewardValue } from './arrangeRewards';
-import { ItemView, MarkdownRenderChild, MarkdownRenderer, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type SliderComponent } from 'obsidian';
+import { ItemView, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type App, type Component, type SliderComponent } from 'obsidian';
 import type { SheetTarget } from './dingtalkSheet';
 import type { CollabTarget } from './collabBoard';
 import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
@@ -51,8 +51,314 @@ function titleCaretRect(input: HTMLTextAreaElement): DOMRect | null {
 	mirror.remove(); return rect;
 }
 
+type DetailPaneRole = 'current' | 'parent';
+type RowSource = 'main' | 'current-children' | 'parent-children';
+interface DetailPaneSnapshot {
+	itemId: string;
+	title: string;
+	body: string;
+	savedTitle: string;
+	savedBody: string;
+	titleStart: number;
+	titleEnd: number;
+	anchor: number;
+	head: number;
+	focus: 'title' | 'body' | null;
+	scroll: number;
+	childrenScroll: number;
+	actionsScroll: number;
+}
+interface DetailPaneHost {
+	app: App;
+	component: Component;
+	store: ArrangeStore;
+	today: () => string;
+	item: (id: string) => ArrangeItem | undefined;
+	parent: (item: ArrangeItem) => ArrangeItem | undefined;
+	children: (id: string) => ArrangeItem[];
+	row: (parent: HTMLElement, item: ArrangeItem, source: RowSource) => void;
+	select: (id: string | null) => void;
+	action: (pane: DetailPane, key: RowAction, item: ArrangeItem, event: MouseEvent) => void;
+	menu: (pane: DetailPane, item: ArrangeItem, event: MouseEvent) => void;
+	complete: (pane: DetailPane, item: ArrangeItem, rect: DOMRect) => void;
+	reward: (pane: DetailPane, item: ArrangeItem, points: number) => void;
+	copy: (pane: DetailPane, item: ArrangeItem, includeBody: boolean) => void;
+	fitCaret: () => void;
+	pull: (pane: DetailPane) => void;
+}
+
+class DetailPane {
+	readonly root: HTMLElement;
+	readonly scroll: HTMLElement;
+	readonly children: HTMLElement;
+	readonly title: HTMLTextAreaElement;
+	readonly preview: HTMLElement;
+	readonly error: HTMLElement;
+	readonly role: DetailPaneRole;
+	itemId: string;
+	body: ArrangeBodyEditor;
+	savedTitle: string;
+	savedBody: string;
+	composing = false;
+	private itemPath: string;
+	private titleRow: HTMLElement;
+	private completeInput: HTMLInputElement;
+	private date: HTMLButtonElement;
+	private rewards: HTMLElement;
+	private actions: HTMLElement;
+	private observer: ResizeObserver;
+	private editTimer: number | null = null;
+	private saving: Promise<boolean> | null = null;
+	private restoring = false;
+	private destroyed = false;
+
+	constructor(parent: HTMLElement, before: Node | null, item: ArrangeItem, role: DetailPaneRole, private host: DetailPaneHost) {
+		this.role = role;
+		this.itemId = item.id;
+		this.itemPath = item.path;
+		this.savedTitle = item.title;
+		this.savedBody = item.body;
+		this.root = parent.ownerDocument.createElement('section');
+		this.root.className = `gvkit-arrange-detail-pane is-${role}-pane`;
+		this.root.setAttribute('aria-label', role === 'parent' ? '上级事项详情' : '当前事项详情');
+		parent.insertBefore(this.root, before);
+
+		const tools = this.root.createDiv('gvkit-arrange-detail-tools');
+		iconButton(tools, '返回主列表', 'arrow-left', () => this.host.select(null));
+		this.date = tools.createEl('button', { cls: 'gvkit-arrange-detail-date', attr: { type: 'button', 'aria-label': '设置日期' } });
+		this.date.onclick = event => {
+			const current = this.host.item(this.itemId);
+			if (current) this.host.action(this, 'date', current, event);
+		};
+		this.rewards = this.root.createDiv('gvkit-reward-choices');
+		this.rewards.createSpan({ text: '奖励点' });
+		for (const points of REWARD_VALUES) {
+			const button = this.rewards.createEl('button', { cls: 'gvkit-reward-choice', text: String(points), attr: { type: 'button', 'aria-label': `${points}奖励点，再点取消` } });
+			button.dataset.points = String(points);
+			button.onclick = () => {
+				const current = this.host.item(this.itemId);
+				if (current) this.host.reward(this, current, points);
+			};
+		}
+		this.actions = tools.createDiv('gvkit-arrange-detail-actions');
+		iconButton(tools, '事项更多', 'more-horizontal', event => {
+			const current = this.host.item(this.itemId);
+			if (current) this.host.menu(this, current, event);
+		});
+		const placeRewards = () => {
+			if (Platform.isMobileApp || tools.clientWidth < 620) {
+				if (this.rewards.nextElementSibling !== tools) this.root.insertBefore(this.rewards, tools);
+			} else if (this.rewards.parentElement !== tools) tools.insertBefore(this.rewards, this.actions);
+		};
+		this.observer = new ResizeObserver(placeRewards);
+		this.observer.observe(tools);
+		placeRewards();
+
+		this.scroll = this.root.createDiv('gvkit-arrange-detail-scroll');
+		this.titleRow = this.scroll.createDiv('gvkit-arrange-detail-title-row');
+		this.completeInput = this.titleRow.createEl('input', { type: 'checkbox' });
+		this.completeInput.onclick = () => {
+			const current = this.host.item(this.itemId);
+			if (!current) return;
+			this.completeInput.checked = Boolean(current.completedAt);
+			this.host.complete(this, current, this.completeInput.getBoundingClientRect());
+		};
+		this.title = this.titleRow.createEl('textarea', { cls: 'gvkit-arrange-detail-title', attr: { 'aria-label': '事项完整标题', rows: '1' } });
+		this.title.value = item.title;
+		this.error = this.scroll.createDiv({ cls: 'gvkit-arrange-edit-error', attr: { role: 'status', 'aria-live': 'polite' } });
+		this.error.hidden = true;
+		this.preview = this.scroll.createDiv({ cls: 'gvkit-arrange-body', attr: { tabindex: '0', 'aria-label': '编辑事项正文' } });
+		this.body = this.createBody(item);
+		this.children = this.scroll.createDiv('gvkit-arrange-children');
+		this.scroll.onclick = event => {
+			if (event.target === this.scroll && !window.getSelection()?.toString()) this.body.focus();
+		};
+		this.preview.onclick = event => {
+			if (event.target === this.preview && !window.getSelection()?.toString()) this.body.focus();
+		};
+		this.preview.onkeydown = event => {
+			if (event.target === this.preview && event.key === 'Enter') { event.preventDefault(); this.body.focus(); }
+		};
+		for (const input of [this.title, this.body.editor.contentDOM]) {
+			input.addEventListener('compositionstart', () => { this.composing = true; });
+			input.addEventListener('compositionend', () => { this.composing = false; this.scheduleSave(); });
+			if (input === this.title) input.addEventListener('input', () => {
+				this.resizeTitle(); this.error.hidden = true; this.title.removeAttribute('aria-invalid');
+				this.scheduleSave(); this.host.fitCaret();
+			});
+			input.addEventListener('blur', () => { void this.save(); });
+		}
+		this.host.pull(this);
+		this.refresh(item);
+	}
+
+	private createBody(item: ArrangeItem): ArrangeBodyEditor {
+		return new ArrangeBodyEditor(this.preview, item.body, this.host.store.state.bodyPlaceholder, this.host.app, item.path, this.host.component, () => {
+			if (this.restoring) return;
+			this.error.hidden = true; this.scheduleSave();
+		}, this.host.fitCaret, () => {
+			const current = this.host.item(this.itemId);
+			if (current) this.host.copy(this, current, true);
+		});
+	}
+
+	private resizeTitle(): void {
+		this.title.style.height = '0';
+		this.title.style.height = `${this.title.scrollHeight}px`;
+	}
+
+	private syncParent(item: ArrangeItem): void {
+		const parent = this.host.parent(item);
+		let nav = this.scroll.querySelector<HTMLButtonElement>(':scope > .gvkit-arrange-parent-name');
+		if (!parent) { nav?.remove(); return; }
+		if (!nav) {
+			nav = this.scroll.createEl('button', { cls: 'gvkit-arrange-parent-name', attr: { type: 'button' } });
+			nav.createSpan();
+			setIcon(nav.createSpan({ cls: 'gvkit-arrange-parent-chevron' }), 'chevron-right');
+			this.titleRow.before(nav);
+		}
+		nav.firstElementChild!.textContent = parent.title;
+		nav.title = parent.title;
+		nav.onclick = () => this.host.select(parent.id);
+	}
+
+	refresh(item: ArrangeItem): void {
+		if (item.id !== this.itemId || this.destroyed) return;
+		const keep = this.keepEditor();
+		if (!keep) {
+			if (this.title.value !== item.title) this.title.value = item.title;
+			if (this.body.value !== item.body) {
+				this.restoring = true; this.body.value = item.body; this.restoring = false;
+			}
+			this.savedTitle = item.title; this.savedBody = item.body;
+		}
+		this.itemPath = item.path;
+		this.resizeTitle();
+		this.body.placeholder = this.host.store.state.bodyPlaceholder;
+		this.syncParent(item);
+		this.date.hidden = !item.date;
+		const text = item.date ? relativeDate(item.date, this.host.today(), Boolean(item.completedAt))
+			+ (item.reopened ? ' · 待重新完成' : '')
+			+ (item.repeat ? ` · ${repeatLabel(item.repeat)}` : item.occurrenceId ? ' · 本次' : '') : '';
+		this.date.empty();
+		if (text.includes('已逾期')) this.date.createSpan({ cls: 'gvkit-arrange-detail-overdue', text });
+		else this.date.textContent = text;
+		this.date.title = item.date ?? '';
+		this.titleRow.toggleClass('is-completed', Boolean(item.completedAt));
+		this.titleRow.toggleClass('is-development-project', Boolean(item.developmentProject));
+		this.completeInput.checked = Boolean(item.completedAt);
+		this.completeInput.toggleClass('is-development-completed', Boolean(item.developmentCompleted && !item.completedAt));
+		this.completeInput.setAttribute('aria-label', `${item.completedAt ? '撤销完成' : '完成'}：${item.title}`);
+		for (const button of Array.from(this.rewards.querySelectorAll<HTMLButtonElement>('.gvkit-reward-choice')))
+			button.setAttribute('aria-pressed', String(Number(button.dataset.points) === rewardValue(item.rewardPoints)));
+		this.paintActions(item);
+		const childrenScroll = this.children.scrollTop;
+		this.children.empty();
+		for (const child of this.host.children(item.id)) this.host.row(this.children, child, this.role === 'parent' ? 'parent-children' : 'current-children');
+		this.children.scrollTop = childrenScroll;
+	}
+
+	paintActions(item = this.host.item(this.itemId)): void {
+		if (!item) return;
+		const scroll = this.actions.scrollLeft;
+		this.actions.empty();
+		for (const key of this.host.store.state.detailActions) {
+			if (key === 'parent' && !item.parent || key === 'top' && item.completedAt
+				|| (key === 'pin' || key === 'developmentCompleted' || key === 'specialReminder') && item.completedAt) continue;
+			const label = key === 'date' && item.date ? `日期：${item.date}` : actions[key].title;
+			const button = iconButton(this.actions, label, actions[key].icon, event => this.host.action(this, key, item, event));
+			button.toggleClass('is-active', key === 'date' && Boolean(item.date) || key === 'pin' && item.pinned
+				|| key === 'developmentCompleted' && Boolean(item.developmentCompleted)
+				|| key === 'developmentProject' && Boolean(item.developmentProject)
+				|| key === 'specialReminder' && Boolean(item.specialReminderAt));
+			if (key === 'specialReminder') button.setAttribute('aria-pressed', String(Boolean(item.specialReminderAt)));
+		}
+		this.actions.scrollLeft = scroll;
+	}
+
+	keepEditor(): boolean {
+		const active = this.root.ownerDocument.activeElement;
+		return this.title.value !== this.savedTitle || this.body.value !== this.savedBody || this.composing
+			|| active === this.title || this.preview.contains(active) || this.body.focused;
+	}
+
+	focusRole(target: EventTarget | null): 'title' | 'body' | null {
+		const el = target as HTMLElement | null;
+		if (el === this.title) return 'title';
+		if (el && this.body.dom.contains(el)) return 'body';
+		return null;
+	}
+
+	private scheduleSave(): void {
+		if (this.editTimer !== null) window.clearTimeout(this.editTimer);
+		this.editTimer = window.setTimeout(() => { this.editTimer = null; void this.save(); }, 600);
+	}
+
+	save(): Promise<boolean> {
+		if (this.editTimer !== null) { window.clearTimeout(this.editTimer); this.editTimer = null; }
+		if (this.saving) return this.saving;
+		this.saving = this.flush().finally(() => { this.saving = null; });
+		return this.saving;
+	}
+
+	private async flush(): Promise<boolean> {
+		while (!this.destroyed) {
+			if (this.composing) return false;
+			const title = this.title.value, body = this.body.value;
+			if (!title.trim()) {
+				this.error.textContent = '标题不能为空，请在原处补充标题'; this.error.hidden = false;
+				this.title.setAttribute('aria-invalid', 'true'); return false;
+			}
+			if (title === this.savedTitle && body === this.savedBody) return true;
+			try {
+				const item = this.host.item(this.itemId);
+				await this.host.store.edit(this.itemId, title, body, item?.parent ?? null);
+				this.savedTitle = title; this.savedBody = body; this.error.hidden = true;
+			} catch (error) {
+				this.error.textContent = `${error instanceof Error ? error.message : '保存失败'}；输入已保留，离开编辑区可重试`;
+				this.error.hidden = false; return false;
+			}
+		}
+		return false;
+	}
+
+	capture(): DetailPaneSnapshot {
+		const active = this.root.ownerDocument.activeElement;
+		return { itemId: this.itemId, title: this.title.value, body: this.body.value,
+			savedTitle: this.savedTitle, savedBody: this.savedBody,
+			titleStart: this.title.selectionStart, titleEnd: this.title.selectionEnd,
+			anchor: this.body.editor.state.selection.main.anchor, head: this.body.editor.state.selection.main.head,
+			focus: active === this.title ? 'title' : this.body.dom.contains(active) ? 'body' : null,
+			scroll: this.scroll.scrollTop, childrenScroll: this.children.scrollTop, actionsScroll: this.actions.scrollLeft };
+	}
+
+	restore(snapshot: DetailPaneSnapshot): void {
+		if (snapshot.itemId !== this.itemId) return;
+		this.restoring = true;
+		this.title.value = snapshot.title;
+		this.title.setSelectionRange(snapshot.titleStart, snapshot.titleEnd);
+		this.body.value = snapshot.body;
+		this.body.editor.dispatch({ selection: { anchor: snapshot.anchor, head: snapshot.head } });
+		this.savedTitle = snapshot.savedTitle; this.savedBody = snapshot.savedBody;
+		this.restoring = false;
+		this.resizeTitle();
+		this.scroll.scrollTop = snapshot.scroll; this.children.scrollTop = snapshot.childrenScroll; this.actions.scrollLeft = snapshot.actionsScroll;
+		if (snapshot.focus === 'title') this.title.focus();
+		else if (snapshot.focus === 'body') this.body.editor.focus();
+	}
+
+	syncRoot(): void { this.body.syncRoot(); }
+	updateSettings(): void { this.resizeTitle(); this.body.placeholder = this.host.store.state.bodyPlaceholder; }
+	destroy(): void {
+		if (this.destroyed) return;
+		this.destroyed = true;
+		if (this.editTimer !== null) window.clearTimeout(this.editTimer);
+		this.observer.disconnect(); this.body.destroy(); this.root.remove();
+	}
+}
+
 // Transient tab state survives only the automatic reload of this leaf.
-type ReloadLeaf = WorkspaceLeaf & { gvkitResumeArrange?: (view: ArrangeView) => void };
+type ReloadLeaf = WorkspaceLeaf & { gvkitResumeArrange?: (view: ArrangeView) => void | Promise<void> };
 
 export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarget) => void, openSheet?: (target: SheetTarget) => void) {
 	const platform = Platform.isIosApp ? 'ios' : Platform.isAndroidApp ? 'android' : Platform.isMobileApp ? 'mobile' : 'desktop';
@@ -108,7 +414,6 @@ export class ArrangeView extends ItemView {
 	private store: ArrangeStore;
 	private feedback = new ArrangeFeedback();
 	private rewardsView?: ArrangeRewardsView;
-	private rewardChoiceObserver?: ResizeObserver;
 	private selected: string | null = null;
 	private multi = new Set<string>();
 	private multiPreview = false;
@@ -139,16 +444,13 @@ export class ArrangeView extends ItemView {
 	private moreButton!: HTMLButtonElement;
 	private parentBar!: HTMLElement;
 	private parentError!: HTMLElement;
-	private choosingParent: { id: string | null; targets?: ArrangeBatchTarget[]; scroll: number; detailScroll: number; searchOpen: boolean; query: string; searchScroll: number } | null = null;
+	private choosingParent: { id: string | null; targets?: ArrangeBatchTarget[]; scroll: number; paneScrolls: { current?: DetailPaneSnapshot; parent?: DetailPaneSnapshot }; searchOpen: boolean; query: string; searchScroll: number } | null = null;
 	private scrolls = new Map<string, number>();
 	private list!: HTMLElement;
 	private detail!: HTMLElement;
-	private detailScroll!: HTMLElement;
-	private children!: HTMLElement;
-	private parentPane: {
-		id: string; root: HTMLElement; title: HTMLElement; status: HTMLElement; children: HTMLElement; body: HTMLElement;
-		rowsKey: string; markdown: { path: string; source: string; child: MarkdownRenderChild } | null;
-	} | null = null;
+	private detailGrip!: HTMLElement;
+	private currentPane: DetailPane | null = null;
+	private parentPane: DetailPane | null = null;
 	private area!: HTMLElement;
 	private input!: HTMLTextAreaElement;
 	private createButton!: HTMLButtonElement;
@@ -167,9 +469,6 @@ export class ArrangeView extends ItemView {
 	private busy = false;
 	private closed = false;
 	private preservingForUpdate = false;
-	private editing: { id: string; title: HTMLTextAreaElement; body: ArrangeBodyEditor; preview: HTMLElement; error: HTMLElement; savedTitle: string; savedBody: string; composing: boolean } | null = null;
-	private editTimer: number | null = null;
-	private savingEdit: Promise<boolean> | null = null;
 	private timer: number | null = null;
 	private today = '';
 	private reloadTask: Promise<void> | null = null;
@@ -179,19 +478,25 @@ export class ArrangeView extends ItemView {
 	private cancelResize: (() => void) | null = null;
 	private composerComposing = false;
 	private caretFrame: number | null = null;
+	private panes(): DetailPane[] { return [this.parentPane, this.currentPane].filter((pane): pane is DetailPane => Boolean(pane)); }
+	private activePane(): DetailPane | null {
+		const active = this.contentEl.ownerDocument.activeElement;
+		return this.panes().find(pane => pane.focusRole(active)) ?? null;
+	}
 	private fitDetailCaret(): void {
 		const root = this.contentEl, win = root.ownerDocument.defaultView;
 		if (!win || this.caretFrame !== null || this.closed) return;
 		this.caretFrame = win.requestAnimationFrame(() => {
 			this.caretFrame = null;
-			const edit = this.editing, scroll = this.detailScroll;
+			const pane = this.activePane(), scroll = pane?.scroll;
 			if (!scroll) return;
-			if (!edit || !root.classList.contains('gvkit-arrange-detail-keyboard')) {
+			if (!pane || !root.classList.contains('gvkit-arrange-detail-keyboard')) {
 				root.classList.remove('gvkit-arrange-caret-tight');
-				scroll.style.removeProperty('padding-top'); scroll.style.removeProperty('padding-bottom'); return;
+				for (const current of this.panes()) { current.scroll.style.removeProperty('padding-top'); current.scroll.style.removeProperty('padding-bottom'); }
+				return;
 			}
-			const title = root.ownerDocument.activeElement === edit.title;
-			const line = title ? parseFloat(win.getComputedStyle(edit.title).lineHeight) : edit.body.editor.defaultLineHeight;
+			const title = root.ownerDocument.activeElement === pane.title;
+			const line = title ? parseFloat(win.getComputedStyle(pane.title).lineHeight) : pane.body.editor.defaultLineHeight;
 			const visibleBounds = () => {
 				const bounds = scroll.getBoundingClientRect(), panel = this.detail.getBoundingClientRect();
 				const area = this.area.getBoundingClientRect(), viewport = win.visualViewport;
@@ -211,7 +516,7 @@ export class ArrangeView extends ItemView {
 			// Body editing keeps the title against its toolbar. At the start of
 			// the note, the existing title is the upper context; don't insert blank lines.
 			scroll.style.paddingTop = title ? `${gap}px` : '0px'; scroll.style.paddingBottom = `${gap}px`;
-			const caret = title ? titleCaretRect(edit.title) : edit.body.editor.coordsAtPos(edit.body.editor.state.selection.main.head);
+			const caret = title ? titleCaretRect(pane.title) : pane.body.editor.coordsAtPos(pane.body.editor.state.selection.main.head);
 			if (!caret) return;
 			bounds = visibleBounds();
 			const available = Math.max(0, (bounds.bottom - bounds.top - (caret.bottom - caret.top)) / 2);
@@ -229,19 +534,21 @@ export class ArrangeView extends ItemView {
 	private focusRole(target: EventTarget | null): string {
 		const el = target as HTMLElement | null;
 		if (el === this.input) return 'composer';
-		if (el === this.editing?.title) return 'title';
-		if (el && this.editing?.body.dom.contains(el)) return 'body';
+		for (const pane of this.panes()) {
+			const role = pane.focusRole(el);
+			if (role) return `${pane.role}-${role}`;
+		}
 		return el?.closest?.('.gvkit-arrange-row') ? 'row' : 'other';
 	}
 	private async copyInteractionDiagnostics(): Promise<void> {
-		const doc = this.contentEl.ownerDocument, edit = this.editing;
+		const doc = this.contentEl.ownerDocument, pane = this.activePane();
 		const describe = (el: HTMLElement | undefined) => el ? {
 			hidden: el.hidden, display: doc.defaultView?.getComputedStyle(el).display, height: el.getBoundingClientRect().height,
 		} : null;
 		try {
 			await navigator.clipboard.writeText(JSON.stringify({ time: new Date().toISOString(),
 				ownerIsMainDocument: doc === document, focused: this.focusRole(doc.activeElement),
-				preview: describe(edit?.preview), editor: describe(edit?.body.dom), events: this.interactionLog,
+				preview: describe(pane?.preview), editor: describe(pane?.body.dom), events: this.interactionLog,
 				configTrace: this.store.trace?.export() ?? null,
 			}, null, 2));
 			new Notice('已复制交互诊断');
@@ -307,7 +614,7 @@ export class ArrangeView extends ItemView {
 		this.searchButton = iconButton(header, '搜索事项', 'search', () => this.toggleSearch());
 		this.moreButton = iconButton(header, '安排更多', 'more-horizontal', event => this.headerMenu(event));
 		this.rewardsView = new ArrangeRewardsView(this.app, this.store, root, header);
-		this.register(() => { this.rewardsView?.close(); this.rewardChoiceObserver?.disconnect(); });
+		this.register(() => this.rewardsView?.close());
 		// Use only this leaf's title slot. Unknown/hidden host layouts keep the thin local bar.
 		const titleSlot = this.containerEl?.querySelector<HTMLElement>('.view-header-title-container');
 		const hostHeader = titleSlot?.closest<HTMLElement>('.view-header');
@@ -374,6 +681,9 @@ export class ArrangeView extends ItemView {
 		this.widthGesture(divider);
 		this.detail = this.area.createDiv('gvkit-arrange-detail');
 		this.detail.hidden = true;
+		this.detailGrip = this.detail.createDiv('gvkit-arrange-panel-grip');
+		this.detailGrip.setAttribute('aria-label', '拖动调整详情高度');
+		this.panelGesture(this.detailGrip);
 		const composer = root.createDiv('gvkit-arrange-composer');
 		this.createTip = composer.createDiv({ cls: 'gvkit-arrange-create-tip', attr: { role: 'status', 'aria-live': 'polite' } });
 		this.createTip.hidden = true;
@@ -434,7 +744,7 @@ export class ArrangeView extends ItemView {
 			if (this.today !== dayKey(new Date(), this.store.state.timezone)) { if (!this.busy) void this.reload('day_tick'); }
 			else this.paintLists();
 		}, 60_000));
-		this.registerDomEvent(root.ownerDocument, 'visibilitychange', () => { if (root.ownerDocument.hidden) void this.saveEdit(); else void this.reload('visibility'); });
+		this.registerDomEvent(root.ownerDocument, 'visibilitychange', () => { if (root.ownerDocument.hidden) void this.saveAllPanes(); else void this.reload('visibility'); });
 		// iOS can keep visualViewport unchanged while Obsidian first adds a CSS
 		// keyboard inset, then shrinks the host. Reserve only the remaining overlap.
 		let restingHeight = ownerWindow.innerHeight;
@@ -461,11 +771,11 @@ export class ArrangeView extends ItemView {
 			const keyboardVisible = keyboard > 0 || visibleBottom < ownerWindow.innerHeight
 				|| ownerWindow.innerHeight < restingHeight;
 			const expandDetail = Platform.isMobileApp && composerFocused && keyboardVisible;
-			if (expandDetail && !root.classList.contains('gvkit-arrange-composer-keyboard') && this.detailScroll)
-				this.detailScroll.scrollTop = 0;
+			if (expandDetail && !root.classList.contains('gvkit-arrange-composer-keyboard') && this.currentPane)
+				this.currentPane.scroll.scrollTop = 0;
 			root.classList.toggle('gvkit-arrange-composer-keyboard', expandDetail);
 			const active = root.ownerDocument.activeElement;
-			const detailEditing = Boolean(this.editing && (active === this.editing.title || this.editing.body.dom.contains(active)));
+			const detailEditing = Boolean(this.activePane());
 			root.classList.toggle('gvkit-arrange-detail-keyboard', Platform.isMobileApp && detailEditing && keyboardVisible);
 			const editing = active && root.contains(active) && active.matches('textarea,input,.cm-content');
 			if (!editing && keyboard === 0 && visibleBottom >= ownerWindow.innerHeight) restingHeight = ownerWindow.innerHeight;
@@ -507,7 +817,7 @@ export class ArrangeView extends ItemView {
 				fit();
 			};
 			if (root.onWindowMigrated) this.register(root.onWindowMigrated(() => {
-				this.editing?.body.syncRoot();
+				for (const pane of this.panes()) pane.syncRoot();
 				bindViewport();
 			}));
 			this.register(() => {
@@ -525,7 +835,7 @@ export class ArrangeView extends ItemView {
 		await this.reload('view_open');
 		const leaf = this.leaf as ReloadLeaf;
 		if (leaf?.gvkitResumeArrange) {
-			leaf.gvkitResumeArrange(this);
+			await leaf.gvkitResumeArrange(this);
 			delete leaf.gvkitResumeArrange;
 		}
 		let shown = this.isDisplayed(), active = this.app.workspace.getActiveViewOfType(ArrangeView) === this;
@@ -542,8 +852,8 @@ export class ArrangeView extends ItemView {
 	}
 	async onClose(): Promise<void> {
 		this.store.trace?.record('view.close');
+		if (!this.preservingForUpdate && !(await this.saveAllPanes())) return;
 		this.closed = true;
-		this.clearParentPane();
 		if (this.caretFrame !== null) this.contentEl.ownerDocument.defaultView?.cancelAnimationFrame(this.caretFrame);
 		this.caretFrame = null;
 		this.tips.destroy();
@@ -557,9 +867,7 @@ export class ArrangeView extends ItemView {
 		this.contentEl.style.removeProperty('--gvkit-arrange-submit-color');
 		this.keyboardBackdrop?.remove(); this.keyboardBackdrop = null;
 		if (this.timer !== null) window.clearTimeout(this.timer);
-		if (this.editTimer !== null) window.clearTimeout(this.editTimer);
-		if (!this.preservingForUpdate) await this.saveEdit();
-		this.editing?.body.destroy();
+		this.destroyPanes();
 	}
 	captureForUpdate(): void {
 		if (this.closed) return;
@@ -583,37 +891,32 @@ export class ArrangeView extends ItemView {
 		else if (snapshot.kind === 'batch') void this.multiAction('date', {} as MouseEvent);
 		else {
 			const item = this.store.items.find(item => item.id === snapshot.id);
-			if (item) this.dateMenu(item, {} as MouseEvent);
+			if (item) this.dateMenu(item, {} as MouseEvent, this.paneForItem(item.id));
 		}
 		this.datePicker?.modal.restoreFromUpdate(snapshot.state);
 	}
 	private rememberForUpdate(dateUpdate: {kind: 'composer' | 'item' | 'batch'; id?: string; state: DatePickerUpdate} | null): void {
 		const { filter, hierarchyFilter, selected, full, searchOpen, searchScroll, searchDate, includeCompleted } = this;
 		const scrolls = new Map(this.scrolls);
-		const query = this.searchInput.value, scroll = this.list.scrollTop, detailScroll = this.detailScroll?.scrollTop ?? 0;
+		const query = this.searchInput.value, scroll = this.list.scrollTop;
 		const { height, maxHeight } = this.detail.style;
 		const draft = { text: this.input.value, date: this.draftDate, repeat: this.draftRepeat,
 			start: this.input.selectionStart, end: this.input.selectionEnd };
-		const edit = this.editing, active = this.contentEl.ownerDocument.activeElement;
-		const editing = edit ? { id: edit.id, title: edit.title.value, body: edit.body.value,
-			savedTitle: edit.savedTitle, savedBody: edit.savedBody,
-			titleStart: edit.title.selectionStart, titleEnd: edit.title.selectionEnd,
-			anchor: edit.body.editor.state.selection.main.anchor, head: edit.body.editor.state.selection.main.head } : null;
-		const focus = active === this.input ? 'composer' : active === edit?.title ? 'title'
-			: edit?.body.dom.contains(active) ? 'body' : null;
+		const paneSnapshots = this.captureAllPanes();
+		const focusComposer = this.contentEl.ownerDocument.activeElement === this.input;
 		const multi = [...this.multi], multiReceipt = this.multiReceipt, multiMessage = this.multiMessage;
 		const multiFromChildren = this.multiFromChildren, multiPreview = this.multiPreview;
 		const choosingParent = this.choosingParent ? {...this.choosingParent} : null;
 		const parentError = this.parentError.textContent, parentErrorHidden = this.parentError.hidden;
-		(this.leaf as ReloadLeaf).gvkitResumeArrange = view => {
+		(this.leaf as ReloadLeaf).gvkitResumeArrange = async view => {
 			Object.assign(view, { filter, hierarchyFilter, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, scrolls });
 			view.searchInput.value = query;
 			view.syncSearch();
 			view.paintLists();
-			view.paintDetail();
+			await view.refreshPanes(false);
+			view.restoreAllPanes(paneSnapshots);
 			Object.assign(view.detail.style, { height, maxHeight });
 			view.list.scrollTop = scroll;
-			if (view.detailScroll) view.detailScroll.scrollTop = detailScroll;
 			view.input.value = draft.text; view.draftDate = draft.date; view.draftRepeat = draft.repeat;
 			view.input.setSelectionRange(draft.start, draft.end);
 			view.multi = new Set(multi); view.multiReceipt = multiReceipt; view.multiMessage = multiMessage;
@@ -629,19 +932,8 @@ export class ArrangeView extends ItemView {
 			}
 			view.parentError.textContent = parentError; view.parentError.hidden = parentErrorHidden;
 			view.updateComposer(); view.syncMulti();
-			if (editing && view.editing?.id === editing.id) {
-				const next = view.editing;
-				next.title.value = editing.title;
-				next.title.setSelectionRange(editing.titleStart, editing.titleEnd);
-				next.body.value = editing.body;
-				next.body.editor.dispatch({ selection: { anchor: editing.anchor, head: editing.head } });
-				// Preserve old saved baselines so a failed save remains an unsaved edit.
-				next.savedTitle = editing.savedTitle; next.savedBody = editing.savedBody;
-			}
 			if (dateUpdate) view.restoreUpdateDate(dateUpdate);
-			if (focus === 'composer') view.input.focus();
-			else if (focus === 'title') view.editing?.title.focus();
-			else if (focus === 'body') view.editing?.body.editor.focus();
+			if (focusComposer) view.input.focus();
 		};
 	}
 	private isDisplayed(): boolean {
@@ -661,7 +953,7 @@ export class ArrangeView extends ItemView {
 					else await this.store.refresh(trigger);
 					if (this.store.configIssue) this.error(this.store.configIssue);
 					else if (this.store.goalIssue) this.error(this.store.goalIssue);
-					if (!this.closed) { this.applyComposerSettings(); this.paintLists(); if (!this.keepEditor()) this.paintDetail(); }
+					if (!this.closed) { this.applyComposerSettings(); this.paintLists(); await this.refreshPanes(true); }
 				} catch (error) { this.error(error); }
 				trigger = this.pendingReload ?? '';
 			} while (trigger && !this.closed);
@@ -742,11 +1034,7 @@ export class ArrangeView extends ItemView {
 		this.contentEl.style.setProperty('--gvkit-arrange-detail-shadow', this.store.state.detailShadow === 0 ? 'none' : `0 -7px ${this.store.state.detailShadow ?? 24}px #0003`);
 		this.contentEl.style.setProperty('--gvkit-arrange-body-rows', String(state.bodyMinRows));
 		this.updateComposer();
-		const edit = this.editing;
-		if (edit) {
-			edit.title.style.height = '0'; edit.title.style.height = `${edit.title.scrollHeight}px`;
-			edit.body.placeholder = this.store.state.bodyPlaceholder;
-		}
+		for (const pane of this.panes()) pane.updateSettings();
 	}
 	private updateComposer(): void {
 		const css = window.getComputedStyle(this.input);
@@ -774,7 +1062,7 @@ export class ArrangeView extends ItemView {
 		if (this.busy) return false;
 		this.busy = true;
 		this.updateComposer();
-		try { await action(); this.paintLists(); if (!this.keepEditor()) this.paintDetail(); return true; }
+		try { await action(); this.paintLists(); await this.refreshPanes(false); return true; }
 		catch (error) { this.error(error); await this.reload(); return false; }
 		finally { this.busy = false; this.updateComposer(); }
 	}
@@ -905,13 +1193,17 @@ export class ArrangeView extends ItemView {
 		this.busy=true;this.updateComposer();this.multiFeedback(`正在保存 0/${targets.length}`,true);
 		let result:ArrangeBatchResult;
 		try{
-			if(this.editing&&original.some(item=>item.id===this.editing!.id)&&!(await this.saveEdit()))throw Error('请先完成当前编辑');
+			for (const pane of this.panes()) if (original.some(item => item.id === pane.itemId) && !(await pane.save())) throw Error('请先完成当前编辑');
+			if (action.kind === 'parent' && this.selected && original.some(item => item.id === this.selected)) {
+				const parent = this.store.items.find(item => item.id === action.value)?.occurrenceOf ?? action.value;
+				if (!(await this.preflightPaneTransition(this.selected, this.expectedParentId(this.selected, parent)))) throw Error('请先完成当前编辑');
+			}
 			result=await this.store.applyBatch(targets,action,(done,total)=>this.multiFeedback(`正在保存 ${done}/${total}`,true));
 		}catch(error){result={applied:[],failed:targets.map(item=>({id:item.id,title:item.title,message:error instanceof Error?error.message:'保存失败'}))};}
 		this.busy=false;
 		const failed=new Set(result.failed.map(item=>item.id));
 		this.multiReceipt=result.failed.length?{original,remaining:original.filter(item=>failed.has(item.id)),action,result}:null;
-		this.paintLists();if(!this.keepEditor())this.paintDetail();this.updateComposer();
+		this.paintLists();await this.refreshPanes(false);this.updateComposer();
 		if(result.failed.length){
 			const detail=result.failed.length===1?`${result.failed[0]!.title}：${result.failed[0]!.uncertain?'结果待确认':result.failed[0]!.message}`:`${result.failed.length}项未保存`;
 			this.multiFeedback(`已应用${original.length-result.failed.length}/${original.length}，${detail}`,true);
@@ -929,7 +1221,7 @@ export class ArrangeView extends ItemView {
 		this.multiFeedback(`${label} · ${original.length}项`);
 		if(action.kind==='top'){
 			const ids=new Set(original.map(item=>item.id)),first=this.store.state.order.find(id=>ids.has(id));
-			if(first)this.reveal(first,this.multiFromChildren?this.children:this.list);
+			if(first)this.reveal(first,this.multiFromChildren?this.currentPane?.children:this.list);
 		}
 		return true;
 	}
@@ -944,7 +1236,7 @@ export class ArrangeView extends ItemView {
 				const copyItems=this.multiFromChildren&&this.selected
 					?[...new Map([...this.directChildren(this.selected),...items].map(item=>[item.id,item])).values()].filter(item=>this.multi.has(item.id))
 					:items;
-				const text=copyItems.map(item=>this.editing?.id===item.id?this.editing.title.value:item.title).join('\n');
+				const text=copyItems.map(item=>this.paneForItem(item.id)?.title.value??item.title).join('\n');
 				await navigator.clipboard.writeText(text);this.multiReceipt=null;this.multiFeedback(`已复制${items.length}项标题`);
 			}catch{this.multiFeedback('复制失败，请重试',true);}return;
 		}
@@ -1008,7 +1300,7 @@ export class ArrangeView extends ItemView {
 		}).onclick = () => this.resolveConfigConflict();
 		const goal = this.dailyGoalItem();
 		if (!this.choosingParent) {
-			if (goal) this.row(this.list, goal, true);
+			if (goal) this.row(this.list, goal, 'main', true);
 			else {
 				const slot = this.list.createDiv('gvkit-arrange-row gvkit-arrange-daily-goal');
 				if (this.store.archivedDailyGoalCompletedAt && dayKey(new Date(this.store.archivedDailyGoalCompletedAt), this.store.state.timezone) === facts.day) {
@@ -1029,14 +1321,13 @@ export class ArrangeView extends ItemView {
 			iconButton(bar, '返回全部事项', 'x', () => this.setFilter('all'));
 		}
 		const items = this.mainListItems(goal);
-		for (const item of items) this.row(this.list, item);
+		for (const item of items) this.row(this.list, item, 'main');
 		if (!items.length) this.list.createDiv({ cls: 'gvkit-arrange-empty', text: this.searchOpen || this.choosingParent ? '没有符合条件的事项' : this.filter === 'all' ? '想到什么，就从下面记下来。' : '这里已经清空。' });
 		this.list.scrollTop = scroll;
-		if (this.children && this.selected && !this.choosingParent) {
-			this.children.empty();
-			for (const item of this.directChildren(this.selected)) this.row(this.children, item);
+		for (const pane of this.panes()) {
+			const item = this.store.items.find(candidate => candidate.id === pane.itemId);
+			if (item) pane.refresh(item);
 		}
-		this.paintDetailState();
 		this.pruneMulti();this.syncMulti();
 	}
 	private dailyGoalItem(): ArrangeItem | undefined {
@@ -1171,8 +1462,9 @@ export class ArrangeView extends ItemView {
 		}
 		iconButton(period, '下一期', 'chevron-right', () => { filter.day = shiftPeriod(filter.day, filter.grain, 1); update(); });
 	}
-	private row(parent: HTMLElement, item: ArrangeItem, dailyGoal = false): void {
-		const parentSiblings = parent === this.parentPane?.children;
+	private row(parent: HTMLElement, item: ArrangeItem, source: RowSource = 'main', dailyGoal = false): void {
+		const parentSiblings = source === 'parent-children';
+		const currentChildren = source === 'current-children';
 		const row = parent.createDiv('gvkit-arrange-row');
 		row.toggleClass('gvkit-arrange-daily-goal', dailyGoal);
 		row.dataset.id = item.id;
@@ -1200,7 +1492,7 @@ export class ArrangeView extends ItemView {
 			void this.toggleComplete(item.id, complete.getBoundingClientRect());
 		};
 		const label = row.createEl('button', { cls: 'gvkit-arrange-title', attr: { title: item.title } });
-		this.paintTitle(label, item.title, parent === this.list);
+		this.paintTitle(label, item.title, source === 'main');
 		if (dailyGoal && item.completedAt && dayKey(new Date(item.completedAt), this.store.state.timezone) === this.today) {
 			label.textContent = '已达成今天特产产出基础目标！很棒！';
 			label.addClass('gvkit-arrange-goal-achieved');
@@ -1212,7 +1504,7 @@ export class ArrangeView extends ItemView {
 				if (selecting) void this.select(item.id);
 				return;
 			}
-			void this.select(selecting ? item.id : null, selecting && parent === this.children && !Platform.isMobileApp);
+			void this.select(selecting ? item.id : null, selecting && currentChildren && !Platform.isMobileApp);
 		};
 		if (this.store.parentIds.has(item.id)) {
 			const indicator = row.createSpan({ cls: 'gvkit-arrange-has-children', attr: { title: '有直接下级事项', 'aria-label': '有直接下级事项' } });
@@ -1226,14 +1518,14 @@ export class ArrangeView extends ItemView {
 		const dateText = item.occurrenceId && item.date ? item.date : rowDateLabel(item, this.today);
 		if (dateText) {
 			const hint = row.createEl('button', { cls: 'gvkit-arrange-row-date', text: dateText, attr: { type: 'button', title: item.date!, 'aria-label': `设置日期：${item.date}` } });
-			hint.onclick = event => { event.stopPropagation(); this.dateMenu(item, event); };
+			hint.onclick = event => { event.stopPropagation(); this.dateMenu(item, event, this.paneForItem(item.id)); };
 			hint.toggleClass('is-overdue', item.date! < this.today);
 		}
 		const actionArea = row.createDiv('gvkit-arrange-actions');
 		for (const key of this.store.state.rowActions) {
 			if (dailyGoal && key === 'top' || !this.actionAvailable(key, item)) continue;
 			const button = iconButton(actionArea, this.actionLabel(key, item), actions[key].icon, event =>
-				this.action(key, item, event, parent !== this.list, parentSiblings ? parent : undefined));
+				this.action(key, item, event, source));
 			if (key === 'pin' && item.pinned) button.addClass('is-active');
 			if (key === 'specialReminder') { button.toggleClass('is-active', Boolean(item.specialReminderAt)); button.setAttribute('aria-pressed', String(Boolean(item.specialReminderAt))); }
 			if (key === 'date' && item.date) button.addClass('is-active');
@@ -1246,15 +1538,15 @@ export class ArrangeView extends ItemView {
 		if (parentSiblings) {
 			row.oncontextmenu = event => {
 				event.preventDefault();
-				this.itemMenu(item, event, parent);
+				this.itemMenu(item, event, undefined, source);
 			};
-		} else this.rowGesture(row, label, item);
+		} else this.rowGesture(row, label, item, source);
 	}
 	private goalReplaceButton(row: HTMLElement): void {
 		iconButton(row, '更换今天特产基础产出事项', 'refresh-cw', () => { void this.changeParent(null); })
 			.addClass('gvkit-arrange-goal-replace');
 	}
-	private rowGesture(row: HTMLElement, label: HTMLElement, item: ArrangeItem): void {
+	private rowGesture(row: HTMLElement, label: HTMLElement, item: ArrangeItem, source: RowSource): void {
 		let suppressClickUntil = 0;
 		row.addEventListener('click', event => {
 			if (Date.now() < suppressClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); return; }
@@ -1375,7 +1667,7 @@ export class ArrangeView extends ItemView {
 				if (dragging && (topDrop || targetId)) void this.run(() => this.store.move(item.id, topDrop ? undefined : targetId, after));
 				else if (swipe && key !== 'none' && !this.busy) {
 					this.tips.start();
-					this.action(key, item, new win.MouseEvent('click', { clientX: lastX, clientY: lastY, view: win }), row.parentElement !== this.list);
+					this.action(key, item, new win.MouseEvent('click', { clientX: lastX, clientY: lastY, view: win }), source);
 				}
 			};
 			const extraTouch = (e: TouchEvent) => { if (e.touches.length !== 1) cancel(); };
@@ -1420,8 +1712,7 @@ export class ArrangeView extends ItemView {
 				const minimum = Math.min(240, bounds.width * .3);
 				const width = Math.max(minimum, Math.min(bounds.width - minimum, bounds.right - e.clientX));
 				this.area.style.setProperty('--gvkit-arrange-detail-width', `${width / bounds.width * 100}%`);
-				const title = this.editing?.title;
-				if (title) { title.style.height = '0'; title.style.height = `${title.scrollHeight}px`; }
+				for (const pane of this.panes()) pane.updateSettings();
 			};
 			const end = () => {
 				divider.removeEventListener('pointermove', move); divider.removeEventListener('pointerup', end);
@@ -1448,49 +1739,58 @@ export class ArrangeView extends ItemView {
 		if (key === 'pin' || key === 'developmentCompleted' || key === 'specialReminder') return !item.completedAt;
 		return true;
 	}
-	private action(key: RowAction, item: ArrangeItem, event: MouseEvent, fromChildren = false, parentSiblings?: HTMLElement): void {
+	private action(key: RowAction, item: ArrangeItem, event: MouseEvent, source: RowSource = 'main', pane?: DetailPane): void {
 		if(this.multi.size){if(this.busy)return;this.setMulti([]);}
 		if (!this.store.items.some(value => value.id === item.id)) return;
 		if (!this.actionAvailable(key, item)) return;
+		const fromChildren = source !== 'main', parentSiblings = source === 'parent-children';
 		if (key === 'parent' && item.parent) {
-			if (parentSiblings) { void this.select(item.parent); return; }
+			if (parentSiblings || pane) { void this.select(item.parent); return; }
 			void this.select(item.parent).then(() => {
-				const row = this.children?.querySelector<HTMLElement>(`[data-id="${item.id}"]`);
+				const row = this.currentPane?.children.querySelector<HTMLElement>(`[data-id="${item.id}"]`);
 				row?.scrollIntoView({ block: 'nearest' }); row?.addClass('is-located');
 			});
-		} else if (key === 'date') this.dateMenu(item, event);
-		else if (key === 'top') void this.run(() => this.store.top(item.id)).then(ok => {
-			if (ok) { this.reveal(item.id, parentSiblings ?? (fromChildren ? this.children : this.list)); if (fromChildren) new Notice('已置顶主列表，子事项顺序不变'); }
+		} else if (key === 'date') this.dateMenu(item, event, pane ?? this.paneForItem(item.id));
+		else if (key === 'top') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.top(item.id)).then(ok => {
+			if (ok) { this.reveal(item.id, fromChildren ? (source === 'parent-children' ? this.parentPane?.children : this.currentPane?.children) : this.list); if (fromChildren) new Notice('已置顶主列表，子事项顺序不变'); }
 		});
-		else if (key === 'specialReminder') void this.run(() => this.store.toggleSpecialReminder(item.id)).then(ok => { if (ok) new Notice(this.store.items.find(value => value.id === item.id)?.specialReminderAt ? '已开启特别提醒' : '已关闭特别提醒'); });
-		else if (key === 'pin') void this.run(() => this.store.togglePin(item.id)).then(ok => {
+		else if (key === 'specialReminder') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.toggleSpecialReminder(item.id)).then(ok => { if (ok) new Notice(this.store.items.find(value => value.id === item.id)?.specialReminderAt ? '已开启特别提醒' : '已关闭特别提醒'); });
+		else if (key === 'pin') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.togglePin(item.id)).then(ok => {
 			if (ok && fromChildren) new Notice('已更新主列表钉住位置，子事项顺序不变');
 		});
-		else if (key === 'developmentCompleted') void this.run(() => this.store.toggleDevelopmentCompleted(item.id));
-		else if (key === 'developmentProject') void this.run(() => this.store.toggleDevelopmentProject(item.id));
-		else if (key === 'changeParent') void this.changeParent(item.id);
-		else if (key === 'copy') void this.copyItem(item);
-		else if (key === 'archive') void this.run(async () => {
-			if (!(await this.saveEdit())) return;
+		else if (key === 'developmentCompleted') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.toggleDevelopmentCompleted(item.id));
+		else if (key === 'developmentProject') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.toggleDevelopmentProject(item.id));
+		else if (key === 'changeParent') void this.changeParent(item.id, undefined, pane);
+		else if (key === 'copy') void this.copyItem(item, false, pane);
+		else if (key === 'archive') void this.archiveItem(item);
+	}
+	private async runWithPaneSave(pane: DetailPane | null | undefined, action: () => Promise<unknown>): Promise<boolean> {
+		if (pane && !(await pane.save())) return false;
+		return this.run(action);
+	}
+	private async archiveItem(item: ArrangeItem): Promise<void> {
+		const targetCurrent = this.selected === item.id ? null : this.selected;
+		const targetParent = this.parentPane?.itemId === item.id ? null : this.expectedParentId(targetCurrent);
+		if (!(await this.preflightPaneTransition(targetCurrent, targetParent))) return;
+		await this.run(async () => {
 			await this.store.archive(item.id);
 			if (this.selected === item.id) {
-				this.editing?.body.destroy(); this.editing = null; this.selected = null; this.full = false;
+				this.selected = null; this.full = false;
 				this.detail.style.height = ''; this.detail.style.maxHeight = '';
 			}
 		});
 	}
-	private async copyItem(item: ArrangeItem, includeBody = false): Promise<void> {
-		const edit = this.editing?.id === item.id ? this.editing : null;
-		const title = edit?.title.value ?? item.title, body = edit?.body.value ?? item.body;
+	private async copyItem(item: ArrangeItem, includeBody = false, pane = this.paneForItem(item.id)): Promise<void> {
+		const title = pane?.title.value ?? item.title, body = pane?.body.value ?? item.body;
 		try {
 			await navigator.clipboard.writeText(includeBody ? `${title}\n\n${body}` : title);
 			new Notice(includeBody ? '已复制标题及附注' : '已复制标题');
 		} catch { new Notice('复制失败，请重试'); }
 	}
-	private reveal(id: string, parent = this.selected ? this.children : this.list): void {
+	private reveal(id: string, parent = this.selected ? this.currentPane?.children : this.list): void {
 		parent?.querySelector<HTMLElement>(`[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
 	}
-	private itemMenu(item: ArrangeItem, event: MouseEvent, parentSiblings?: HTMLElement): void {
+	private itemMenu(item: ArrangeItem, event: MouseEvent, pane?: DetailPane, source: RowSource = 'main'): void {
 		const modal = new Modal(this.app);
 		modal.contentEl.addEventListener('click', event => this.tips.interaction(event), true);
 		modal.contentEl.addEventListener('input', event => this.tips.interaction(event), true);
@@ -1512,7 +1812,7 @@ export class ArrangeView extends ItemView {
 				: key === 'specialReminder' ? (item.specialReminderAt ? '关闭特别提醒' : '开启特别提醒')
 				: key === 'developmentCompleted' && item.developmentCompleted ? '取消AI已执行'
 				: key === 'developmentProject' && item.developmentProject ? '取消开发工程' : this.actionLabel(key, item);
-			const row = entry(title, actions[key].icon, () => this.action(key, item, event, Boolean(parentSiblings), parentSiblings));
+			const row = entry(title, actions[key].icon, () => this.action(key, item, event, source, pane));
 			if (key === 'specialReminder') {
 				const button = row.querySelector<HTMLButtonElement>('.gvkit-arrange-menu-action')!;
 				button.setAttribute('aria-pressed', String(Boolean(item.specialReminderAt)));
@@ -1538,40 +1838,41 @@ export class ArrangeView extends ItemView {
 						const values = this.store.state[setting];
 						return this.store.configure({ [setting]: values.includes(key) ? values.filter(value => value !== key) : [...values, key] });
 					});
-					this.paintDetailActions();
+					for (const current of this.panes()) current.paintActions();
 					paint(); toggle.disabled = false;
 				};
 			}
 		}
-		if (!parentSiblings && this.openCollab && (!item.occurrenceOf || item.occurrenceOf === item.id)) {
-			entry('协作板', 'share-2', () => { void this.openItemCollab(item); });
+		if (pane && this.openCollab && (!item.occurrenceOf || item.occurrenceOf === item.id)) {
+			entry('协作板', 'share-2', () => { void this.openItemCollab(pane, item); });
 		}
-        if (!parentSiblings && this.openSheet && (!item.occurrenceOf || item.occurrenceOf === item.id)) {
-            entry('发布到钉钉文档表格', 'table', () => { void this.openItemSheet(item); });
+		if (pane && this.openSheet && (!item.occurrenceOf || item.occurrenceOf === item.id)) {
+			entry('发布到钉钉文档表格', 'table', () => { void this.openItemSheet(pane, item); });
         }
         modal.open();
     }
-    private async openItemSheet(item: ArrangeItem): Promise<void> {
-        if (!(await this.saveEdit())) { new Notice('请先保存当前事项再发布。'); return; }
-        const current = () => this.selected === item.id && this.leaf.view === this && this.app.workspace.activeLeaf === this.leaf
+	private async openItemSheet(pane: DetailPane, item: ArrangeItem): Promise<void> {
+		if (!(await pane.save())) { new Notice('请先保存当前事项再发布。'); return; }
+		const current = () => this.panes().includes(pane) && pane.itemId === item.id && this.leaf.view === this && this.app.workspace.activeLeaf === this.leaf
             && this.store.items.some(r => r.id === item.id && r.path === item.path);
         if (current()) this.openSheet?.({ root:item.id, current });
     }
-	private async openItemCollab(item: ArrangeItem): Promise<void> {
-		if (!(await this.saveEdit())) { new Notice('请先保存当前事项再发布。'); return; }
-		if (this.selected !== item.id || this.leaf.view !== this) return;
+	private async openItemCollab(pane: DetailPane, item: ArrangeItem): Promise<void> {
+		if (!(await pane.save())) { new Notice('请先保存当前事项再发布。'); return; }
+		if (!this.panes().includes(pane) || pane.itemId !== item.id || this.leaf.view !== this) return;
 		const current = this.store.items.find(value => value.id === item.id);
 		const file = current && this.app.vault.getFileByPath(current.path);
 		if (!file || !current) { new Notice('事项原件暂不可用，请重新打开事项。'); return; }
 		this.openCollab?.({
 			file,
 			expectedGvid: current.id,
-			isCurrent: () => this.selected === current.id && this.leaf.view === this
+			isCurrent: () => this.panes().includes(pane) && pane.itemId === current.id && this.leaf.view === this
 				&& this.store.items.some(value => value.id === current.id && value.path === file.path),
 		});
 	}
-	private dateMenu(item: ArrangeItem, event: MouseEvent): void {
-		this.chooseDate(item.date, date => this.run(() => this.store.setDate(item.id, date)), event, item.completedAt ? undefined : {rule:item.repeat ?? null, save:(rule,date)=>this.run(()=>this.store.setRepeat(item.id,rule,date))}, {kind:'item',id:item.id});
+	private dateMenu(item: ArrangeItem, event: MouseEvent, pane?: DetailPane | null): void {
+		this.chooseDate(item.date, date => this.runWithPaneSave(pane, () => this.store.setDate(item.id, date)), event,
+			item.completedAt ? undefined : {rule:item.repeat ?? null, save:(rule,date)=>this.runWithPaneSave(pane,()=>this.store.setRepeat(item.id,rule,date))}, {kind:'item',id:item.id});
 	}
 	private chooseDate(current: string | null, save: (date: string | null) => Promise<boolean>, _event: MouseEvent, repeat?: {rule:RepeatRule | null; save:(rule:RepeatRule | null,date:string|null)=>Promise<boolean>}, role?: {kind:'composer'|'item';id?:string}): void {
 		const picker = new ArrangeDatePicker(this.app, current, todayFacts(this.store.items, this.store.state).day, save, repeat, event => this.tips.interaction(event), undefined, () => { if(this.datePicker?.modal===picker) this.datePicker=null; });
@@ -1582,21 +1883,24 @@ export class ArrangeView extends ItemView {
 	private async select(id: string | null, locateInMain = false): Promise<void> {
 		if (this.choosingParent || this.busy && this.multi.size > 0) return;
 		if(this.multi.size)this.setMulti([]);
-		if (!(await this.saveEdit())) return;
-		this.editing?.body.destroy(); this.editing = null;
+		const targetParent = this.expectedParentId(id);
+		if (!(await this.preflightPaneTransition(id, targetParent))) return;
 		this.selected = id;
 		this.full = false;
 		this.detail.style.height = '';
 		this.detail.style.maxHeight = '';
-		this.paintLists(); this.paintDetail();
+		this.paintLists(); await this.refreshPanes(false);
 		if (locateInMain && id) this.reveal(id, this.list);
 	}
-	private async toggleComplete(id: string, rect?: DOMRect): Promise<void> {
+	private async toggleComplete(id: string, rect?: DOMRect, pane?: DetailPane): Promise<void> {
 		if(this.multi.size&&!this.busy)this.setMulti([]);
 		if (this.busy) return;
 		if (!this.store.items.find(item => item.id === id)?.completedAt) this.feedback.prepare();
+		const beforeItem = this.store.items.find(item => item.id === id);
+		if (beforeItem && (beforeItem.repeat || beforeItem.occurrenceId || beforeItem.repeatInstance)) {
+			if (!(await this.saveAllPanes())) return;
+		} else if ((pane ?? this.paneForItem(id)) && !(await (pane ?? this.paneForItem(id))!.save())) return;
 		await this.run(async () => {
-			if (!(await this.saveEdit())) return;
 			const item = this.store.items.find(item => item.id === id);
 			if (item) {
 				const done = !item.completedAt;
@@ -1614,207 +1918,90 @@ export class ArrangeView extends ItemView {
 			}
 		});
 	}
-	private clearParentPane(): void {
-		const pane = this.parentPane;
-		if (!pane) return;
-		this.parentPane = null;
-		if (pane.markdown) this.removeChild(pane.markdown.child);
-		pane.root.remove();
-	}
-	private paintParentPane(item: ArrangeItem | undefined): void {
-		if (Platform.isMobileApp || this.choosingParent) return;
-		const parent = item?.parent && this.store.state.showParentDetailPane
-			? this.store.items.find(candidate => candidate.id === item.parent) : undefined;
-		if (this.parentPane?.id !== parent?.id) this.clearParentPane();
-		if (!parent) return;
-		if (!this.parentPane) {
-			const root = this.detail.createEl('section', { cls: 'gvkit-arrange-parent-pane', attr: { 'aria-label': '上级事项详情' } });
-			this.detail.prepend(root);
-			const header = root.createDiv('gvkit-arrange-parent-pane-header');
-			this.parentPane = {
-				id: parent.id, root, title: header.createEl('strong'), status: header.createDiv('gvkit-arrange-parent-pane-status'),
-				children: root.createDiv({ cls: 'gvkit-arrange-parent-pane-children', attr: { 'aria-label': '上级的子事项' } }),
-				body: root.createDiv('gvkit-arrange-parent-pane-body markdown-rendered'),
-				rowsKey: '', markdown: null,
-			};
-		}
-		const pane = this.parentPane;
-		if (pane.title.textContent !== parent.title) pane.title.textContent = parent.title;
-		const status = [
-			parent.date ? relativeDate(parent.date, this.today, Boolean(parent.completedAt)) : '',
-			parent.completedAt ? '已完成' : parent.developmentCompleted ? 'AI已执行' : '',
-		].filter(Boolean).join(' · ');
-		if (pane.status.textContent !== status) pane.status.textContent = status;
-		const children = this.directChildren(parent.id);
-		const rowsKey = JSON.stringify([this.today, this.store.state.rowActions, children.map(({ body, ...row }) =>
-			[row, this.store.parentIds.has(row.id)])]);
-		if (pane.rowsKey !== rowsKey) {
-			const scroll = pane.children.scrollTop;
-			pane.children.empty();
-			for (const child of children) this.row(pane.children, child);
-			pane.children.scrollTop = scroll;
-			pane.rowsKey = rowsKey;
-		}
-		for (const row of Array.from(pane.children.children) as HTMLElement[]) {
-			const selected = row.dataset.id === this.selected;
-			row.toggleClass('is-selected', selected);
-			row.querySelector('.gvkit-arrange-title')?.setAttribute('aria-current', String(selected));
-		}
-		if (pane.markdown?.source === parent.body && pane.markdown.path === parent.path) return;
-		const scroll = pane.body.scrollTop;
-		if (pane.markdown) this.removeChild(pane.markdown.child);
-		pane.body.empty();
-		pane.markdown = null;
-		if (!parent.body) return;
-		const mount = pane.body.createDiv();
-		const child = this.addChild(new MarkdownRenderChild(mount));
-		pane.markdown = { source: parent.body, path: parent.path, child };
-		mount.onclick = event => {
-			const link = (event.target as Element)?.closest?.('a.internal-link');
-			const href = link?.getAttribute('data-href') ?? link?.getAttribute('href');
-			if (!href || !mount.contains(link)) return;
-			event.preventDefault();
-			event.stopPropagation();
-			void this.app.workspace.openLinkText(href, parent.path, event.ctrlKey || event.metaKey);
+	private paneHost(): DetailPaneHost {
+		return {
+			app: this.app, component: this, store: this.store, today: () => this.today,
+			item: id => this.store.items.find(item => item.id === id),
+			parent: item => item.parent ? this.store.items.find(parent => parent.id === item.parent) : undefined,
+			children: id => this.directChildren(id),
+			row: (parent, item, source) => this.row(parent, item, source),
+			select: id => { void this.select(id); },
+			action: (pane, key, item, event) => this.action(key, item, event, 'main', pane),
+			menu: (pane, item, event) => this.itemMenu(item, event, pane),
+			complete: (pane, item, rect) => { void this.toggleComplete(item.id, rect, pane); },
+			reward: (pane, item, points) => { void this.setPaneReward(pane, item, points); },
+			copy: (pane, item, includeBody) => { void this.copyItem(item, includeBody, pane); },
+			fitCaret: () => this.fitDetailCaret(),
+			pull: pane => this.contentPullGesture(pane),
 		};
-		// Each render owns its mount. Switching parent or body detaches the previous render.
-		void MarkdownRenderer.render(this.app, parent.body, mount, parent.path, child)
-			.catch(() => { if (this.parentPane === pane && pane.markdown?.child === child) mount.textContent = parent.body; })
-			.finally(() => { if (this.parentPane === pane && pane.markdown?.child === child) pane.body.scrollTop = scroll; });
 	}
-	private paintDetailState(): void {
-		const item = this.store.items.find(item => item.id === this.selected);
-		this.paintParentPane(item);
-		if (!item) return;
-		// Refresh the parent link in place so live relation changes keep the editor intact.
-		const scroll = this.editing?.id === item.id ? this.detailScroll : null;
-		if (scroll) {
-			const parent = this.store.items.find(candidate => candidate.id === item.parent);
-			let nav = scroll.querySelector<HTMLButtonElement>('.gvkit-arrange-parent-name');
-			if (!parent) nav?.remove();
-			else {
-				if (!nav) {
-					nav = scroll.createEl('button', { cls: 'gvkit-arrange-parent-name', attr: { type: 'button' } });
-					nav.createSpan();
-					setIcon(nav.createSpan({ cls: 'gvkit-arrange-parent-chevron' }), 'chevron-right');
-					scroll.querySelector('.gvkit-arrange-detail-title-row')?.before(nav);
-				}
-				nav.firstElementChild!.textContent = parent.title;
-				nav.title = parent.title;
-				nav.onclick = () => { void this.select(parent.id); };
-			}
-		}
-		const label = this.detail.querySelector<HTMLElement>(':scope > .gvkit-arrange-detail-tools > .gvkit-arrange-detail-date');
-		if (label) {
-			label.hidden = !item.date;
-			const text = item.date ? relativeDate(item.date, this.today, Boolean(item.completedAt)) + (item.reopened ? ' · 待重新完成' : '') + (item.repeat ? ` · ${repeatLabel(item.repeat)}` : item.occurrenceId ? ' · 本次' : '') : '';
-			const overdue = text.indexOf('已逾期');
-			label.empty();
-			if (overdue >= 0) {
-				label.createSpan({ cls: 'gvkit-arrange-detail-overdue', text });
-			} else label.textContent = text;
-			label.title = item.date ?? '';
-		}
-		const row = this.detailScroll?.querySelector<HTMLElement>(':scope > .gvkit-arrange-detail-title-row');
-		row?.toggleClass('is-completed', Boolean(item.completedAt));
-		row?.toggleClass('is-development-project', Boolean(item.developmentProject));
-		const checkbox = row?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-		if (checkbox) {
-			checkbox.checked = Boolean(item.completedAt);
-			checkbox.toggleClass('is-development-completed', Boolean(item.developmentCompleted && !item.completedAt));
-			checkbox.setAttribute('aria-label', `${item.completedAt ? '撤销完成' : '完成'}：${item.title}`);
-		}
-		for (const button of Array.from(this.detail.querySelectorAll<HTMLButtonElement>(
-			':scope > .gvkit-reward-choices > .gvkit-reward-choice, :scope > .gvkit-arrange-detail-tools > .gvkit-reward-choices > .gvkit-reward-choice'))) {
-   button.setAttribute('aria-pressed', String(Number(button.dataset.points) === rewardValue(item.rewardPoints)));
-  }
-  this.paintDetailActions();
+	private paneForItem(id: string): DetailPane | null {
+		return this.panes().find(pane => pane.itemId === id) ?? null;
 	}
-	private paintDetail(): void {
-		this.rewardChoiceObserver?.disconnect();
-		this.trace('detail.render', { focused: this.focusRole(this.contentEl.ownerDocument.activeElement), keepingEditor: this.keepEditor() });
-		if (this.choosingParent) { this.detail.hidden = true; return; }
-		const item = this.store.items.find(item => item.id === this.selected);
-		this.editing?.body.destroy();
-		if (!item) { this.selected = null; this.editing = null; this.clearParentPane(); this.detail.hidden = true; return; }
-		const scroll = this.editing?.id === item.id ? this.detailScroll?.scrollTop ?? 0 : 0;
-		this.detail.hidden = false;
+	private expectedParentId(currentId: string | null, overrideParent?: string | null): string | null {
+		if (Platform.isMobileApp || !this.store.state.showParentDetailPane || !currentId) return null;
+		const current = this.store.items.find(item => item.id === currentId);
+		const parentId = overrideParent === undefined ? current?.parent ?? null : overrideParent;
+		return parentId && this.store.items.some(item => item.id === parentId) ? parentId : null;
+	}
+	private async saveAllPanes(): Promise<boolean> {
+		for (const pane of this.panes()) if (!(await pane.save())) return false;
+		return true;
+	}
+	private captureAllPanes(): { current?: DetailPaneSnapshot; parent?: DetailPaneSnapshot } {
+		return { current: this.currentPane?.capture(), parent: this.parentPane?.capture() };
+	}
+	private restoreAllPanes(snapshots: { current?: DetailPaneSnapshot; parent?: DetailPaneSnapshot }): void {
+		if (snapshots.parent) this.parentPane?.restore(snapshots.parent);
+		if (snapshots.current) this.currentPane?.restore(snapshots.current);
+	}
+	private destroyPanes(): void {
+		this.parentPane?.destroy(); this.parentPane = null;
+		this.currentPane?.destroy(); this.currentPane = null;
+	}
+	private async preflightPaneTransition(targetCurrentId: string | null, targetParentId: string | null): Promise<boolean> {
+		const leaving = [
+			this.parentPane && this.parentPane.itemId !== targetParentId ? this.parentPane : null,
+			this.currentPane && this.currentPane.itemId !== targetCurrentId ? this.currentPane : null,
+		].filter((pane): pane is DetailPane => Boolean(pane));
+		for (const pane of leaving) if (!(await pane.save())) return false;
+		return true;
+	}
+	private async refreshPanes(preflight: boolean): Promise<boolean> {
+		let current = this.selected ? this.store.items.find(item => item.id === this.selected) : undefined;
+		const currentId = current?.id ?? null;
+		const parentId = this.expectedParentId(currentId);
+		if (preflight && !(await this.preflightPaneTransition(currentId, parentId))) return false;
+		if (this.currentPane && this.currentPane.itemId !== currentId) { this.currentPane.destroy(); this.currentPane = null; }
+		if (this.parentPane && this.parentPane.itemId !== parentId) { this.parentPane.destroy(); this.parentPane = null; }
+		if (!current) { this.selected = null; current = undefined; }
+		const parent = parentId ? this.store.items.find(item => item.id === parentId) : undefined;
+		const host = this.paneHost();
+		if (parent) {
+			if (!this.parentPane) this.parentPane = new DetailPane(this.detail, this.currentPane?.root ?? null, parent, 'parent', host);
+			else this.parentPane.refresh(parent);
+		}
+		if (current) {
+			if (!this.currentPane) this.currentPane = new DetailPane(this.detail, null, current, 'current', host);
+			else this.currentPane.refresh(current);
+		}
+		this.detail.toggleClass('has-parent-pane', Boolean(this.parentPane));
+		this.detail.hidden = Boolean(this.choosingParent) || !this.currentPane;
 		this.detail.toggleClass('is-full', this.full);
-		if (this.parentPane) {
-			for (const child of Array.from(this.detail.children)) if (child !== this.parentPane.root) child.remove();
-		} else this.detail.empty();
-		const grip = this.detail.createDiv('gvkit-arrange-panel-grip');
-		grip.setAttribute('aria-label', '拖动调整详情高度');
-		this.panelGesture(grip);
-		const tools = this.detail.createDiv('gvkit-arrange-detail-tools');
-		iconButton(tools, '返回主列表', 'arrow-left', () => { void this.select(null); });
-		const date = tools.createEl('button', { cls: 'gvkit-arrange-detail-date', attr: { type: 'button', 'aria-label': '设置日期' } });
-		date.onclick = event => this.action('date', this.store.items.find(value => value.id === item.id) ?? item, event);
-		const rewards = this.detail.createDiv('gvkit-reward-choices');
-  rewards.createSpan({ text: '奖励点' });
-  for (const points of REWARD_VALUES) {
-   const button = rewards.createEl('button', { cls: 'gvkit-reward-choice', text: String(points), attr: { type: 'button', 'aria-label': `${points}奖励点，再点取消` } });
-   button.dataset.points = String(points);
-   button.onclick = () => { void this.run(async () => {
-    if (!(await this.saveEdit())) return;
-    const current = this.store.items.find(value => value.id === item.id);
-    await this.store.setReward(item.id, rewardValue(current?.rewardPoints) === points ? 0 : points);
-    this.paintDetailState();
-   }); };
-  }
-  const placeRewards = () => {
-   if (Platform.isMobileApp || tools.clientWidth < 620) {
-    if (rewards.nextElementSibling !== tools) this.detail.insertBefore(rewards, tools);
-   } else if (rewards.parentElement !== tools) tools.insertBefore(rewards, tools.querySelector('.gvkit-arrange-detail-actions'));
-  };
-  this.rewardChoiceObserver = new ResizeObserver(placeRewards);
-  this.rewardChoiceObserver.observe(tools);
-  placeRewards();
-  tools.createDiv('gvkit-arrange-detail-actions');
-		this.paintDetailActions();
-		iconButton(tools, '事项更多', 'more-horizontal', event => this.itemMenu(item, event));
-		this.detailScroll = this.detail.createDiv('gvkit-arrange-detail-scroll');
-		const titleRow = this.detailScroll.createDiv('gvkit-arrange-detail-title-row');
-		const complete = titleRow.createEl('input', { type: 'checkbox' });
-		complete.onclick = () => { complete.checked = Boolean(this.store.items.find(value => value.id === item.id)?.completedAt); void this.toggleComplete(item.id, complete.getBoundingClientRect()); };
-		const title = titleRow.createEl('textarea', { cls: 'gvkit-arrange-detail-title', attr: { 'aria-label': '事项完整标题', rows: '1' } });
-		title.value = item.title;
-		const error = this.detailScroll.createDiv({ cls: 'gvkit-arrange-edit-error', attr: { role: 'status', 'aria-live': 'polite' } });
-		error.hidden = true;
-		const preview = this.detailScroll.createDiv({ cls: 'gvkit-arrange-body', attr: { tabindex: '0', 'aria-label': '编辑事项正文' } });
-		const body = new ArrangeBodyEditor(preview, item.body, this.store.state.bodyPlaceholder, this.app, item.path, this, () => {
-			error.hidden = true; this.scheduleEdit();
-		}, () => this.fitDetailCaret(), () => { void this.copyItem(item, true); });
-		const edit = this.editing = { id: item.id, title, body, preview, error, savedTitle: item.title, savedBody: item.body, composing: false as boolean };
-		this.renderBody();
-		const resize = (input: HTMLTextAreaElement) => { input.style.height = '0'; input.style.height = `${input.scrollHeight}px`; };
-		resize(title);
-		// Native textarea hit testing handles the title, including its very first tap.
-		const openBody = (offset = 0) => {
-			body.focus(offset);
-		};
-		preview.onclick = event => {
-			// CodeMirror owns hit testing, source mapping, links and selection.
-			if (event.target === preview && !window.getSelection()?.toString()) openBody();
-		};
-		preview.onkeydown = event => { if (event.target === preview && event.key === 'Enter') { event.preventDefault(); openBody(); } };
-		this.detailScroll.onclick = event => { if (event.target === this.detailScroll && !window.getSelection()?.toString()) openBody(); };
-		for (const input of [title, body.editor.contentDOM]) {
-			input.addEventListener('compositionstart', () => { edit.composing = true; });
-			input.addEventListener('compositionend', () => { edit.composing = false; this.scheduleEdit(); });
-			if (input === title) input.oninput = () => { resize(title); error.hidden = true; title.removeAttribute('aria-invalid'); this.scheduleEdit(); this.fitDetailCaret(); };
-			input.onblur = () => { void this.saveEdit(); };
-		}
-		this.children = this.detailScroll.createDiv('gvkit-arrange-children');
-		for (const child of this.directChildren(item.id)) this.row(this.children, child);
-		this.detailScroll.scrollTop = scroll;
-		this.contentPullGesture(this.detailScroll);
-		this.paintDetailState();
+		return true;
 	}
-	private contentPullGesture(scroller: HTMLElement): void {
+	private async setPaneReward(pane: DetailPane, item: ArrangeItem, points: number): Promise<void> {
+		if (!(await pane.save())) return;
+		await this.run(async () => {
+			const current = this.store.items.find(value => value.id === item.id);
+			await this.store.setReward(item.id, rewardValue(current?.rewardPoints) === points ? 0 : points);
+		});
+	}
+	private contentPullGesture(pane: DetailPane): void {
+		const scroller = pane.scroll;
 		let start: { x: number; y: number; time: number } | null = null;
 		let distance = 0, suppressClickUntil = 0;
-		const editing = () => this.editing?.composing || Boolean(window.getSelection()?.toString())
+		const editing = () => pane.composing || Boolean(window.getSelection()?.toString())
 			|| Boolean(document.activeElement?.matches('input, textarea, [contenteditable="true"]'));
 		const reset = () => { start = null; distance = 0; this.detail.style.removeProperty('transform'); };
 		scroller.addEventListener('click', event => {
@@ -1886,31 +2073,14 @@ export class ArrangeView extends ItemView {
 			grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
 		};
 	}
-	private paintDetailActions(): void {
-		const item = this.store.items.find(item => item.id === this.selected);
-		const strip = this.detail.querySelector<HTMLElement>(':scope > .gvkit-arrange-detail-tools > .gvkit-arrange-detail-actions');
-		if (!item || !strip) return;
-		const scroll = strip.scrollLeft;
-		strip.empty();
-		for (const key of this.store.state.detailActions) {
-			if (!this.actionAvailable(key, item)) continue;
-			const label = key === 'date' && item.date ? `日期：${item.date}` : this.actionLabel(key, item);
-			const button = iconButton(strip, label, actions[key].icon, event => this.action(key, item, event));
-			button.toggleClass('is-active', key === 'date' && Boolean(item.date) || key === 'pin' && item.pinned
-				|| key === 'developmentCompleted' && Boolean(item.developmentCompleted)
-				|| key === 'developmentProject' && Boolean(item.developmentProject)
-				|| key === 'specialReminder' && Boolean(item.specialReminderAt));
-			if (key === 'specialReminder') button.setAttribute('aria-pressed', String(Boolean(item.specialReminderAt)));
-		}
-		strip.scrollLeft = scroll;
-	}
-	private async changeParent(id: string | null, targets?: ArrangeBatchTarget[]): Promise<void> {
+	private async changeParent(id: string | null, targets?: ArrangeBatchTarget[], pane?: DetailPane): Promise<void> {
 		if (this.busy || this.choosingParent) return;
-		if(!targets&&this.multi.size)this.setMulti([]);
-		if (!(await this.saveEdit())) return;
+		if (!targets && this.multi.size) this.setMulti([]);
+		const editing = pane ?? (id ? this.paneForItem(id) : null);
+		if (editing && !(await editing.save())) return;
 		const item = this.store.items.find(item => item.id === id);
 		if (id !== null && !item) return;
-		this.choosingParent = { id, targets, scroll: this.list.scrollTop, detailScroll: this.detailScroll?.scrollTop ?? 0,
+		this.choosingParent = { id, targets, scroll: this.list.scrollTop, paneScrolls: this.captureAllPanes(),
 			searchOpen: this.searchOpen, query: this.searchInput.value, searchScroll: this.searchScroll };
 		this.cancelReorder?.();
 		this.searchOpen = false; this.searchInput.value = ''; this.syncSearch();
@@ -1923,10 +2093,10 @@ export class ArrangeView extends ItemView {
 	private async chooseParent(parent: string | null): Promise<void> {
 		const choice = this.choosingParent;
 		if (!choice || this.busy) return;
-		if(choice.targets){
-			const targetParent=this.store.items.find(item=>item.id===parent)?.occurrenceOf??parent;
-			if(choice.targets.some(item=>!validParent(this.store.items,item.id,targetParent))){new Notice('不能将自己或自己的下级设为上级');return;}
-			if(await this.performBatch(choice.targets,{kind:'parent',value:parent}))this.finishParentChoice();
+		if (choice.targets) {
+			const targetParent = this.store.items.find(item => item.id === parent)?.occurrenceOf ?? parent;
+			if (choice.targets.some(item => !validParent(this.store.items, item.id, targetParent))) { new Notice('不能将自己或自己的下级设为上级'); return; }
+			if (await this.performBatch(choice.targets, {kind:'parent', value:parent})) await this.finishParentChoice();
 			return;
 		}
 		if (choice.id !== null && parent && !validParent(this.store.items, choice.id, parent)) {
@@ -1937,69 +2107,35 @@ export class ArrangeView extends ItemView {
 		this.parentError.textContent = '';
 		this.parentError.hidden = true;
 		try {
-			if (choice.id === null) { if (!parent) return; await this.store.setDailyGoal(parent); }
-			else await this.store.setParent(choice.id, parent);
+			if (choice.id === null) {
+				if (!parent) return;
+				await this.store.setDailyGoal(parent);
+			} else {
+				const targetParent = this.store.items.find(item => item.id === parent)?.occurrenceOf ?? parent;
+				if (choice.id === this.selected) {
+					if (!(await this.preflightPaneTransition(this.selected, this.expectedParentId(this.selected, targetParent)))) return;
+				} else {
+					const editing = this.paneForItem(choice.id);
+					if (editing && !(await editing.save())) return;
+				}
+				await this.store.setParent(choice.id, parent);
+			}
 			this.busy = false;
-			this.finishParentChoice();
+			await this.finishParentChoice();
 		} catch (error) {
 			this.parentError.textContent = error instanceof Error ? error.message : '保存失败，请重试';
 			this.parentError.hidden = false;
 		} finally { this.busy = false; this.updateComposer(); }
 	}
-	private finishParentChoice(): void {
+	private async finishParentChoice(): Promise<void> {
 		const choice = this.choosingParent;
 		if (!choice || this.busy) return;
 		this.choosingParent = null;
 		this.searchInput.blur();
 		this.searchOpen = choice.searchOpen; this.searchInput.value = choice.query; this.searchScroll = choice.searchScroll;
 		this.syncSearch(); this.parentBar.hidden = true; this.parentError.hidden = true; this.updateComposer();
-		this.paintLists(); this.paintDetail(); this.list.scrollTop = choice.scroll;
-		if (this.detailScroll) this.detailScroll.scrollTop = choice.detailScroll;
-	}
-	private keepEditor(): boolean {
-		const edit = this.editing;
-		return Boolean(edit && (edit.title.value !== edit.savedTitle || edit.body.value !== edit.savedBody
-			|| edit.composing || edit.title.ownerDocument.activeElement === edit.title
-			// Keep the body surface (including a pending pointer target) alive
-			// when an asynchronous reload finishes during an interaction.
-			|| edit.preview.contains(edit.preview.ownerDocument.activeElement) || edit.body.focused));
-	}
-	private renderBody(): void {
-		// One parsed Markdown surface remains mounted before, during and after
-		// editing. Focus changes only the caret, never the rendered document.
-		if (this.editing) { this.editing.preview.hidden = false; this.editing.body.hidden = false; }
-	}
-	private scheduleEdit(): void {
-		if (this.editTimer !== null) window.clearTimeout(this.editTimer);
-		this.editTimer = window.setTimeout(() => { this.editTimer = null; void this.saveEdit(); }, 600);
-	}
-	private saveEdit(): Promise<boolean> {
-		if (this.editTimer !== null) { window.clearTimeout(this.editTimer); this.editTimer = null; }
-		if (this.savingEdit) return this.savingEdit;
-		this.savingEdit = this.flushEdit().finally(() => { this.savingEdit = null; });
-		return this.savingEdit;
-	}
-	private async flushEdit(): Promise<boolean> {
-		const edit = this.editing;
-		if (!edit) return true;
-		while (true) {
-			if (edit.composing) return false;
-			const title = edit.title.value, body = edit.body.value;
-			if (!title.trim()) {
-				edit.error.textContent = '标题不能为空，请在原处补充标题'; edit.error.hidden = false;
-				edit.title.setAttribute('aria-invalid', 'true'); return false;
-			}
-			if (title === edit.savedTitle && body === edit.savedBody) return true;
-			try {
-				const item = this.store.items.find(item => item.id === edit.id);
-				await this.store.edit(edit.id, title, body, item?.parent ?? null);
-				edit.savedTitle = title; edit.savedBody = body; edit.error.hidden = true;
-			} catch (error) {
-				edit.error.textContent = `${error instanceof Error ? error.message : '保存失败'}；输入已保留，离开编辑区可重试`;
-				edit.error.hidden = false; return false;
-			}
-			// A slow write must not swallow characters typed while it was pending.
-		}
+		this.paintLists(); await this.refreshPanes(false); this.list.scrollTop = choice.scroll;
+		this.restoreAllPanes(choice.paneScrolls);
 	}
 	private showCreateTip(text: string, error = false): void {
 		if (this.createTipTimer !== null) window.clearTimeout(this.createTipTimer);
@@ -2013,14 +2149,18 @@ export class ArrangeView extends ItemView {
 		const draft = this.input.value;
 		if (!draft.trim()) return;
 		const parent = this.selected;
-		const parentSeries=this.store.items.find(item=>item.id===parent)?.occurrenceOf ?? parent;
+		const parentItem = this.store.items.find(item => item.id === parent);
+		const parentSeries=parentItem?.occurrenceOf ?? parent;
+		if (parentItem?.completedAt && parentSeries !== parent) {
+			if (!(await this.saveAllPanes())) return;
+		} else if (this.currentPane && !(await this.currentPane.save())) return;
 		let id: string | undefined, parentRestored = false;
 		const date = this.draftDate;
 		this.showCreateTip('');
 		const saved = await this.run(async () => {
 			try {
 				id = await this.store.create(draft, parent, date, () => { parentRestored = true; }, this.draftRepeat);
-				if(parentRestored && parentSeries!==parent) {this.editing?.body.destroy();this.editing=null;this.selected=parentSeries;}
+				if(parentRestored && parentSeries!==parent) this.selected=parentSeries;
 			}
 			catch (error) {
 				if (error instanceof ArrangeCreateError) id = error.createdId;
@@ -2054,6 +2194,15 @@ export class ArrangeView extends ItemView {
 	private resolveConfigConflict(): void {
 		showConfigConflict(this.app, this.store, () => { this.applyComposerSettings(); this.paintLists(); });
 	}
+	private async configureView(changes: Parameters<ArrangeStore['configure']>[0]): Promise<boolean> {
+		if (changes.showParentDetailPane === false && this.store.state.showParentDetailPane
+			&& !(await this.preflightPaneTransition(this.selected, null))) return false;
+		try {
+			await this.store.configure(changes);
+			this.applyComposerSettings(); this.paintLists(); await this.refreshPanes(false);
+			return true;
+		} catch (error) { this.error(error); return false; }
+	}
 	private settings(): void {
 		const modal = new Modal(this.app);
 		modal.contentEl.addEventListener('click', event => this.tips.interaction(event), true);
@@ -2063,9 +2212,7 @@ export class ArrangeView extends ItemView {
 		modal.contentEl.dataset.ignoreSwipe = 'true';
 		if (this.store.v2.projection?.pending.size) modal.contentEl.createEl('button', {text:'设置待确认 · 点击处理', attr:{type:'button'}}).onclick = () => { modal.close(); this.resolveConfigConflict(); };
 		let rowActions = [...this.store.state.rowActions];
-		const configure = (changes: Parameters<ArrangeStore['configure']>[0]) => {
-			void this.store.configure(changes).then(() => { this.applyComposerSettings(); this.paintLists(); }).catch(error => this.error(error));
-		};
+		const configure = (changes: Parameters<ArrangeStore['configure']>[0]) => this.configureView(changes);
 		renderArrangeTipsSettings(modal.contentEl, this.store, () => this.tips.update(this.store.state));
 		const names: Record<keyof typeof ARRANGE_NUMBER_SETTINGS | keyof typeof ARRANGE_FREE_SIZES, string> = {
 			listFontSize: '列表标题字号', rowHeight: '事项行高', gripHeight: '顶部抓取触摸带高度',
@@ -2166,7 +2313,9 @@ export class ArrangeView extends ItemView {
 			.addToggle(toggle => toggle.setValue(this.store.state.showParentNavigation).onChange(value => configure({ showParentNavigation: value })));
 		if (!Platform.isMobileApp) {
 			new Setting(modal.contentEl).setName('上下显示上级事项详情')
-				.addToggle(toggle => toggle.setValue(this.store.state.showParentDetailPane).onChange(value => configure({ showParentDetailPane: value })));
+				.addToggle(toggle => toggle.setValue(this.store.state.showParentDetailPane).onChange(async value => {
+					if (!(await configure({ showParentDetailPane: value }))) toggle.setValue(this.store.state.showParentDetailPane);
+				}));
 		}
 		new Setting(modal.contentEl).setName('事项详情显示已完成下级')
 			.addToggle(toggle => toggle.setValue(this.store.state.showCompletedChildren).onChange(value => configure({ showCompletedChildren: value })));
