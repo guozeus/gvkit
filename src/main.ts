@@ -38,6 +38,8 @@ const CUSTOM_ICON_IDS = [
 	'gvkit-bg-purple',
 ] as const;
 
+const CURRENT_DOCUMENT_SEARCH_COMMAND_ID = 'editor:open-search';
+
 function registerGvkitIcons(): void {
 	addIcon(
 		'gvkit-text-blue',
@@ -137,6 +139,7 @@ const COLOR_ACTIONS: ColorAction[] = [
 ];
 
 const DESKTOP_TOOLBAR_ACTIONS: DesktopToolbarAction[] = [
+	{ action: 'native', commandId: CURRENT_DOCUMENT_SEARCH_COMMAND_ID, label: '搜索', title: '搜索当前文档', icon: 'search' },
 	{
 		action: 'bold',
 		label: '粗体',
@@ -173,6 +176,7 @@ export default class GvkitPlugin extends Plugin {
 	private toolbarEl: HTMLDivElement | null = null;
 	private refreshFrame: number | null = null;
 	private refreshWindow: Window | null = null;
+	private suppressNextToolbarPointerUp = false;
 	private readingObserver: IntersectionObserver | null = null;
 	private fileIds: FileIdManager | null = null;
 	private safeMoves: SafeMoveManager | null = null;
@@ -293,6 +297,7 @@ export default class GvkitPlugin extends Plugin {
 			}));
 		});
 
+		this.registerCurrentDocumentSearchCommand();
 		this.registerStyleCommands();
 		this.registerBlockLinkCommands();
 		this.registerEditorExtension(gvkitEditorDecorations(editorLivePreviewField));
@@ -591,6 +596,26 @@ export default class GvkitPlugin extends Plugin {
 		}
 	}
 
+	private registerCurrentDocumentSearchCommand(): void {
+		this.addCommand({
+			id: 'search-current-document',
+			name: '搜索当前文档',
+			icon: 'search',
+			editorCallback: () => {
+				this.openCurrentDocumentSearch();
+			},
+		});
+	}
+
+	private openCurrentDocumentSearch(): void {
+		const commands = (this.app as typeof this.app & {
+			commands?: { executeCommandById(id: string): boolean };
+		}).commands;
+		if (!commands || commands.executeCommandById(CURRENT_DOCUMENT_SEARCH_COMMAND_ID) === false) {
+			new Notice('搜索在当前 Obsidian 版本不可用');
+		}
+	}
+
 	private registerBlockLinkCommands(): void {
 		const commands: Array<{ id: string; name: string; icon: string; kind: BlockLinkKind }> = [
 			{ id: 'insert-block-link', name: '块链接', icon: 'link', kind: 'link' },
@@ -628,6 +653,7 @@ export default class GvkitPlugin extends Plugin {
 
 		for (const item of DESKTOP_TOOLBAR_ACTIONS) {
 			if (
+				item.action === 'bold' ||
 				(item.action === 'native' && item.commandId === 'editor:toggle-bullet-list') ||
 				item.action === 'text-blue'
 			) {
@@ -656,6 +682,11 @@ export default class GvkitPlugin extends Plugin {
 				}
 
 				this.applyToolbarAction(view.editor, item);
+				if (item.action === 'native' && item.commandId === CURRENT_DOCUMENT_SEARCH_COMMAND_ID) {
+					this.suppressNextToolbarPointerUp = true;
+					this.hideToolbar();
+					return;
+				}
 				view.editor.focus();
 				this.scheduleToolbarRefresh();
 			});
@@ -675,6 +706,10 @@ export default class GvkitPlugin extends Plugin {
 		});
 
 		this.registerDomEvent(doc, 'pointerup', () => {
+			if (this.suppressNextToolbarPointerUp) {
+				this.suppressNextToolbarPointerUp = false;
+				return;
+			}
 			this.scheduleToolbarRefresh();
 		});
 
