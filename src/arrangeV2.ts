@@ -39,6 +39,8 @@ export function validSetting(key: string, value: unknown): boolean {
   const defaults = defaultArrangeState() as unknown as Record<string, unknown>;
   if (key.startsWith('achieved:')) return validDate(key.slice(9)) && typeof value === 'boolean';
   if (key === 'order') return strings(value) && new Set(value).size === value.length;
+  if (key === 'childOrders') return record(value) && Object.entries(value).every(([parent, ids]) =>
+    identity(parent) && strings(ids) && ids.every(identity) && new Set(ids).size === ids.length);
   if (key === 'dailyGoal') return value === null || (record(value) && validDate(value.day) && (value.id === null || identity(value.id))
     && (value.returnedId === undefined || identity(value.returnedId)));
   if (key === 'specialReminderDay') return value === null || (typeof value === 'string' && validDate(value));

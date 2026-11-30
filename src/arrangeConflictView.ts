@@ -3,7 +3,7 @@ import type { ArrangeStore } from './arrangeStore';
 import type { OrderIntent } from './arrangeV2';
 
 const names: Record<string, string> = {
-  order: '事项顺序', dailyGoal: '今日目标', specialReminderDay: '特别提醒处理日', rewardsEnabledAt: '奖励启用时间', timezone: '时区',
+  order: '事项顺序', childOrders: '子事项顺序', dailyGoal: '今日目标', specialReminderDay: '特别提醒处理日', rewardsEnabledAt: '奖励启用时间', timezone: '时区',
   listFontSize: '列表标题字号', detailFontSize: '详情标题字号', bodyFontSize: '详情正文字号', dateFontSize: '日期提示字号',
   rowHeight: '事项行高', parentFontSize: '上级导航字号', keyboardGap: '键盘间距', fullscreenThreshold: '全屏阈值',
   tips: '提醒文字', tipsScrollSpeed: '提醒滚动速度', tipsInterval: '提醒间隔', tipsProbability: '提醒概率', tipsTextColor: '提醒文字颜色', tipsBackgroundColor: '提醒背景色',
@@ -27,6 +27,10 @@ export function conflictValue(store: ArrangeStore, field: string, value: unknown
     return `${{move:'移动',top:'置顶',front:'移到最前',remove:'移出顺序'}[order.kind]}：${order.ids.map(title).join('、') || '保留当前顺序'}`;
   }
   if (field === 'order') return (value as string[]).slice(0, 5).map(title).join('、') + ((value as string[]).length > 5 ? '…' : '');
+  if (field === 'childOrders') {
+    const orders = value as Record<string, string[]>;
+    return `${Object.keys(orders).length} 个上级 · ${Object.values(orders).reduce((count, ids) => count + ids.length, 0)} 个位置`;
+  }
   if (Array.isArray(value)) return value.map(v => labels[String(v)] ?? String(v)).join('、');
   return labels[String(value)] ?? String(value);
 }

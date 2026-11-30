@@ -29,6 +29,8 @@ export const PIN_COLORS = { gold: '#bb8c18', purple: '#9860d6', blue: '#3084df' 
 export const COMPLETION_SOUNDS = { chime: '轻扬（原音效）', bell: '清铃', bright: '悦音', payment: '轻快确认（付款成功感）', sparkle: '星光', warm: '暖木', bloom: '绽放' } as const;
 export interface ArrangeState {
 	order: string[];
+	/** Per-parent order of unique base identities (`occurrenceOf ?? id`). */
+	childOrders: Record<string, string[]>;
 	rewardsEnabledAt: string | null;
 	specialReminderDay?: string | null;
 	dailyGoal: { day: string; id: string | null; returnedId?: string } | null;
@@ -100,7 +102,7 @@ export const ARRANGE_FREE_SIZES = {
 } as const;
 
 export function defaultArrangeState(): ArrangeState {
-	return { order: [], rewardsEnabledAt: null, dailyGoal: null, achievedDays: [], timezone: 'Asia/Shanghai', fullscreenThreshold: 80, keyboardGap: 7,
+	return { order: [], childOrders: {}, rewardsEnabledAt: null, dailyGoal: null, achievedDays: [], timezone: 'Asia/Shanghai', fullscreenThreshold: 80, keyboardGap: 7,
 		tips: '', tipsScrollSpeed: 45, tipsInterval: 3, tipsProbability: 10,
 		tipsTextColor: '#ffd76a', tipsBackgroundColor: '#6b3a91',
 		submitArrowSize: 24, submitColor: 'classic', mobileHeaderGap: 8,

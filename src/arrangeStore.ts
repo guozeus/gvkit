@@ -1,10 +1,10 @@
 import { ArrangeV2Store } from './arrangeV2Store';
 import { ArrangeHistory, repairOriginal } from './arrangeRecovery';
-import { clone, type OrderIntent } from './arrangeV2';
+import { clone, validSetting, type OrderIntent } from './arrangeV2';
 import { nextRepeatDate, repeatRule, sameRepeatCadence, validDate, type RepeatRule, type RepeatCompletion } from './arrangeRepeat';
 import { rewardRecord, rewardValue, type RewardRecord } from './arrangeRewards';
 import { App, getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder } from 'obsidian';
-import { createGvid } from './fileIdCore';
+import { createGvid, isUuidV7 } from './fileIdCore';
 import { ArrangeTrace, configFingerprint } from './arrangeTrace';
 import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
 
@@ -42,6 +42,8 @@ function unconfirmedReturnedId(goal: ArrangeState['dailyGoal']): boolean {
 }
 const copyState = (state: ArrangeState): ArrangeState => JSON.parse(JSON.stringify(state));
 const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+const baseIdentity = (item: ArrangeItem): string => item.occurrenceOf ?? item.id;
+const occurrenceIdentity = (item: ArrangeItem): string => item.occurrenceId ?? item.repeatInstance ?? item.id;
 function validateConfig(fields: Record<string, unknown>): void {
 	if (fields.gvkit_arrange_state !== 1 || !Array.isArray(fields.order) || !fields.order.every(id => typeof id === 'string')
 		|| !Array.isArray(fields.achievedDays) || !fields.achievedDays.every(day => typeof day === 'string'))
@@ -49,6 +51,7 @@ function validateConfig(fields: Record<string, unknown>): void {
 	const uuidLike = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-/i.test(value);
 	const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 	if (fields.order.some(id => uuidLike(id) && !uuid.test(id as string))) throw Error('安排排序身份不完整');
+	if (fields.childOrders !== undefined && !validSetting('childOrders', fields.childOrders)) throw Error('子事项顺序格式不正确');
 	const goal = fields.dailyGoal as ArrangeState['dailyGoal'];
 	if (goal && (typeof goal.day !== 'string' || !validDate(goal.day) || !(goal.id === null || typeof goal.id === 'string')
 		|| [goal.id].some(id => uuidLike(id) && !uuid.test(id!)))) throw Error('每日目标配置不完整');
@@ -110,7 +113,12 @@ export class ArrangeStore {
 		try { this.notifiedConfig = storage?.getItem(this.recoveryKey + ':notice') ?? null; } catch { /* optional */ }
 		try {
 			const saved = JSON.parse(storage?.getItem(this.recoveryKey) ?? 'null');
-			if (saved) { validateConfig({ ...saved, gvkit_arrange_state: 1 }); this.lastGood = saved; }
+			if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+				const childOrders = Object.prototype.hasOwnProperty.call(saved, 'childOrders') ? saved.childOrders : {};
+				const restored = { ...defaultArrangeState(), ...saved, childOrders } as ArrangeState;
+				validateConfig({ ...restored, gvkit_arrange_state: 1 });
+				this.lastGood = restored;
+			}
 		} catch { /* never restore an invalid local snapshot */ }
 	}
 
@@ -389,6 +397,7 @@ export class ArrangeStore {
 				// This explicit daily return is an insertion at the very front, not
 				// ordinary top. All other items keep their relative order and pins;
 				// subsequent ordinary moves protect their resulting global slots.
+				this.materializeCompatibilityParents([previous]);
 				state.order = [previous.id, ...state.order.filter(id => id !== previous.id)];
 				state.dailyGoal = { day: today, id: null, returnedId: previous.id };
 			} else state.dailyGoal = null;
@@ -408,6 +417,84 @@ export class ArrangeStore {
 		return this.serial('resolve_config', async () => { await this.v2.resolve(field, ids, choice); await this.load(); });
 	}
 	facts() { return todayFacts(this.items, this.state, new Date(), this.archivedCompletions); }
+	private childSiblings(parentId: string): ArrangeItem[] {
+		return this.items.filter(item => item.parent === parentId);
+	}
+	private defaultChildSlots(parentId: string, order = this.state.order): string[] {
+		const siblings = this.childSiblings(parentId);
+		const bases = [...new Set(siblings.map(baseIdentity))];
+		if (bases.every(id => isUuidV7(id))) return bases.sort((a, b) => a.localeCompare(b));
+		const itemBases = new Map(siblings.map(item => [item.id, baseIdentity(item)]));
+		const known = new Set<string>();
+		const ordered = order.flatMap(id => {
+			const base = itemBases.get(id);
+			if (!base || known.has(base)) return [];
+			known.add(base);
+			return [base];
+		}).reverse();
+		return [...ordered, ...bases.filter(id => !known.has(id)).sort((a, b) => a.localeCompare(b))];
+	}
+	private childSlots(parentId: string, order = this.state.order): string[] {
+		const fallback = this.defaultChildSlots(parentId, order);
+		const current = new Set(fallback);
+		const saved = this.state.childOrders[parentId];
+		if (!saved) return fallback;
+		const seen = new Set<string>();
+		const kept = saved.filter(id => current.has(id) && !seen.has(id) && !!seen.add(id));
+		return [...kept, ...fallback.filter(id => !seen.has(id))];
+	}
+	private childSlotItems(parentId: string): ArrangeItem[] {
+		const siblings = this.childSiblings(parentId);
+		return this.childSlots(parentId).map(id => {
+			const group = siblings.filter(item => baseIdentity(item) === id);
+			const representative = group.find(item => item.id === id) ?? group[0]!;
+			return { ...representative, id, pinned: group.some(item => item.pinned && !item.completedAt), completedAt: null };
+		});
+	}
+	/** Complete logical siblings first; completion visibility is the final step. */
+	directChildren(parentId: string, includeCompleted = this.state.showCompletedChildren): ArrangeItem[] {
+		const siblings = this.childSiblings(parentId);
+		const groups = new Map<string, ArrangeItem[]>();
+		for (const item of siblings) {
+			const base = baseIdentity(item), group = groups.get(base) ?? [];
+			group.push(item); groups.set(base, group);
+		}
+		const expanded = this.childSlots(parentId).flatMap(id =>
+			(groups.get(id) ?? []).sort((a, b) => occurrenceIdentity(a).localeCompare(occurrenceIdentity(b))));
+		return includeCompleted ? expanded : expanded.filter(item => !item.completedAt);
+	}
+	private materializeChildOrder(parentId: string): string[] {
+		const slots = this.childSlots(parentId);
+		this.state.childOrders = { ...this.state.childOrders, [parentId]: slots };
+		return slots;
+	}
+	private hasCompatibilityChildren(parentId: string): boolean {
+		return this.childSiblings(parentId).some(item => !isUuidV7(baseIdentity(item)));
+	}
+	private materializeChangedCompatibilityBaselines(before: string[], after: string[]): void {
+		for (const parentId of new Set(this.items.flatMap(item => item.parent ? [item.parent] : []))) {
+			if (Object.prototype.hasOwnProperty.call(this.state.childOrders, parentId) || !this.hasCompatibilityChildren(parentId)) continue;
+			if (!sameValue(this.defaultChildSlots(parentId, before), this.defaultChildSlots(parentId, after)))
+				this.state.childOrders = { ...this.state.childOrders, [parentId]: this.defaultChildSlots(parentId, before) };
+		}
+	}
+	private materializeCompatibilityParents(items: readonly ArrangeItem[]): string[] {
+		const changed: string[] = [];
+		for (const parentId of new Set(items.flatMap(item => item.parent ? [item.parent] : []))) {
+			if (Object.prototype.hasOwnProperty.call(this.state.childOrders, parentId) || !this.hasCompatibilityChildren(parentId)) continue;
+			this.state.childOrders = { ...this.state.childOrders, [parentId]: this.defaultChildSlots(parentId) };
+			changed.push(parentId);
+		}
+		return changed;
+	}
+	private async persistCompatibilityBaselines(items: readonly ArrangeItem[], trigger: string): Promise<void> {
+		const materialized = this.materializeCompatibilityParents(items);
+		if (!materialized.length) return;
+		const expected = Object.fromEntries(materialized.map(parent => [parent, [...this.state.childOrders[parent]!] ]));
+		await this.saveState(trigger);
+		if (Object.entries(expected).some(([parent, slots]) => !sameValue(this.state.childOrders[parent], slots)))
+			throw Error('子事项顺序尚未生效，请先处理设置待确认');
+	}
 
 	private serial<T>(trigger: string, action: () => Promise<T>, presentation = false): Promise<T> {
 		ArrangeStore.pendingOperations++;
@@ -665,6 +752,8 @@ export class ArrangeStore {
 			}
 		}
 		const sourceFields = documentParts(await this.app.vault.read(this.file(id))).fields;
+		await this.persistCompatibilityBaselines(
+			this.items.filter(candidate => baseIdentity(candidate) === baseIdentity(item)), 'completion_child_order');
 		if (item.repeat || item.occurrenceId || Array.isArray(sourceFields.repeat_history)) {
 			return this.changeRepeatCompletion(item, done, onWrite);
 		}
@@ -879,9 +968,11 @@ export class ArrangeStore {
 			if (this.hasConfigConflict('specialReminderDay', 'order', 'dailyGoal', 'timezone')) return;
 			const day = dayKey(new Date(), this.state.timezone);
 			if (this.state.specialReminderDay === day) return;
-			const previous = this.state;
+			const previous = copyState(this.state);
+			const nextOrder = reminderTopInOrder(previous.order, this.items);
 			this.trace?.record('special_reminders.start', { trigger });
-			this.state = { ...previous, order: reminderTopInOrder(previous.order, this.items), specialReminderDay: day };
+			this.materializeChangedCompatibilityBaselines(previous.order, nextOrder);
+			this.state = { ...this.state, order: nextOrder, specialReminderDay: day };
 			try {
 				await this.saveState('special_reminders', sameValue(previous.order, this.state.order) ? undefined : { kind: 'top', ids: this.state.order.filter(id => this.items.some(item => item.id === id && item.specialReminderAt && !item.completedAt)), pins: this.pins() });
 				this.trace?.record('special_reminders.ok', { trigger });
@@ -901,14 +992,26 @@ export class ArrangeStore {
 		});
 	}
 
-	togglePin(id: string): Promise<void> {
-		return this.serial('togglePin', async () => {
+	private togglePinInScope(id: string, parentScope?: string): Promise<void> {
+		return this.serial(parentScope ? 'togglePinChild' : 'togglePin', async () => {
 			const item = this.items.find(item => item.id === id);
-			if (!item || item.completedAt) return;
+			if (!item || item.completedAt || (parentScope !== undefined && item.parent !== parentScope)) return;
+			const previous = JSON.stringify(this.state.childOrders);
+			const materialized = parentScope !== undefined
+				? (this.materializeChildOrder(parentScope), [parentScope])
+				: this.materializeCompatibilityParents([item]);
+			if (JSON.stringify(this.state.childOrders) !== previous) {
+				const expected = Object.fromEntries(materialized.map(parent => [parent, [...this.state.childOrders[parent]!] ]));
+				await this.saveState('toggle_pin');
+				if (Object.entries(expected).some(([parent, slots]) => !sameValue(this.state.childOrders[parent], slots)))
+					throw Error('子事项顺序尚未生效，请先处理设置待确认');
+			}
 			await this.patch(id, { pinned: !item.pinned }); await this.load();
 			await this.saveState('toggle_pin');
 		});
 	}
+	togglePin(id: string): Promise<void> { return this.togglePinInScope(id); }
+	togglePinChild(parentId: string, id: string): Promise<void> { return this.togglePinInScope(id, parentId); }
 	toggleDevelopmentCompleted(id: string): Promise<void> {
 		return this.serial('toggleDevelopmentCompleted', async () => {
 			const item = this.items.find(item => item.id === id);
@@ -928,8 +1031,27 @@ export class ArrangeStore {
 	move(id: string, before?: string, after = false): Promise<void> {
 		return this.serial('move', async () => {
 			if (!this.state.order.includes(id)) return;
-			this.state.order = moveInOrder(this.state.order, this.items, id, before, after);
+			const previous = this.state.order;
+			const next = moveInOrder(previous, this.items, id, before, after);
+			this.materializeChangedCompatibilityBaselines(previous, next);
+			this.state.order = next;
 			await this.saveState('move', { kind: 'move', ids: [id], before, after, pins: this.pins() });
+		});
+	}
+	moveChild(parentId: string, id: string, before?: string, after = false): Promise<void> {
+		return this.serial('moveChild', async () => {
+			const item = this.items.find(candidate => candidate.id === id);
+			const target = before ? this.items.find(candidate => candidate.id === before) : undefined;
+			if (!item || item.parent !== parentId || item.completedAt || item.pinned || (before && target?.parent !== parentId)) return;
+			const slots = this.materializeChildOrder(parentId);
+			const nextSlots = moveInOrder(slots, this.childSlotItems(parentId), baseIdentity(item), target && baseIdentity(target), after);
+			this.state.childOrders = { ...this.state.childOrders, [parentId]: nextSlots };
+			const previous = this.state.order;
+			const next = previous.includes(id) ? moveInOrder(previous, this.items, id, before, after) : previous;
+			this.state.order = next;
+			const changed = !sameValue(previous, next);
+			await this.saveState('move_child', changed ? { kind: 'move', ids: [id], before, after, pins: this.pins() } : undefined);
+			if (!sameValue(this.state.childOrders[parentId], nextSlots)) throw Error('子事项顺序尚未生效，请先处理设置待确认');
 		});
 	}
 	/** Top releases only the target pin slot; all other pinned ranks stay fixed. */
@@ -939,15 +1061,32 @@ export class ArrangeStore {
 			const previous = this.state.order;
 			const next = topInOrder(previous, this.items, [id]);
 			if (next.every((value, index) => value === previous[index])) return;
+			this.materializeChangedCompatibilityBaselines(previous, next);
 			this.state.order = next;
 			try { await this.saveState('top', { kind: 'top', ids: [id], pins: this.pins() }); }
 			catch (error) { this.state.order = previous; throw error; }
 		});
 	}
-	private async batchSaved(item: ArrangeItem, action: ArrangeBatchAction, order?: string[]): Promise<boolean> {
+	topChild(parentId: string, id: string): Promise<void> {
+		return this.serial('topChild', async () => {
+			const item = this.items.find(candidate => candidate.id === id);
+			if (!item || item.parent !== parentId || item.completedAt) return;
+			const slots = this.materializeChildOrder(parentId);
+			const nextSlots = topInOrder(slots, this.childSlotItems(parentId), [baseIdentity(item)]);
+			this.state.childOrders = { ...this.state.childOrders, [parentId]: nextSlots };
+			const previous = this.state.order;
+			const next = topInOrder(previous, this.items, [id]);
+			this.state.order = next;
+			const changed = !sameValue(previous, next);
+			await this.saveState('top_child', changed ? { kind: 'top', ids: next.filter(value => value === id), pins: this.pins() } : undefined);
+			if (!sameValue(this.state.childOrders[parentId], nextSlots)) throw Error('子事项顺序尚未生效，请先处理设置待确认');
+		});
+	}
+	private async batchSaved(item: ArrangeItem, action: ArrangeBatchAction, order?: string[], parentScope?: string, childOrder?: string[]): Promise<boolean> {
 		if(action.kind==='top'){
 			const projection = await this.v2.load();
-			return !!projection && sameValue(pendingOrder(this.items, projection.state.order), order);
+			return !!projection && sameValue(pendingOrder(this.items, projection.state.order), order)
+				&& (parentScope === undefined || sameValue(projection.state.childOrders[parentScope], childOrder));
 		}
 		const fields=documentParts(await this.app.vault.read(this.file(item.id))).fields;
 		if(fields.gvid!==(item.occurrenceOf??item.id))return false;
@@ -959,7 +1098,7 @@ export class ArrangeStore {
 	}
 	/** One user-selected batch, on the same serial queue and Markdown truth as single actions. */
 	applyBatch(targets: readonly ArrangeBatchTarget[], action: ArrangeBatchAction,
-		progress?: (done: number, total: number) => void): Promise<ArrangeBatchResult> {
+		progress?: (done: number, total: number) => void, parentScope?: string): Promise<ArrangeBatchResult> {
 		return this.serial('batch_' + action.kind, async () => {
 			const unique = [...new Map(targets.map(item => [item.id, item])).values()];
 			const current = unique.map(expected => {
@@ -969,6 +1108,7 @@ export class ArrangeStore {
 				return item;
 			});
 			if (!current.length) throw Error('请先选择事项');
+			if (parentScope !== undefined && current.some(item => item.parent !== parentScope)) throw Error('子事项已变化，请重新选择');
 			if (['top', 'pin', 'developmentCompleted'].includes(action.kind) && current.some(item => item.completedAt))
 				throw Error('含已完成事项，请先取消选择');
 			if (action.kind === 'top' && this.state.dailyGoal?.day === this.facts().day) {
@@ -990,28 +1130,48 @@ export class ArrangeStore {
 					throw Error('不能将自己或自己的下级设为上级');
 			}
 			const result: ArrangeBatchResult = { applied: [], failed: [] };
-			let expectedOrder:string[]|undefined;
+			let expectedOrder:string[]|undefined, expectedChildOrder:string[]|undefined;
 			if (action.kind === 'top') {
 				const previous = this.state.order, next = topInOrder(previous, this.items, current.map(item => item.id));
 				expectedOrder=next;
 				try {
-					if (next.some((id, index) => id !== previous[index])) {
-						this.state.order = next; await this.saveState('batch_top', { kind: 'top', ids: next.filter(id => current.some(item => item.id === id)), pins: this.pins() });
-					}
+					if (parentScope !== undefined) {
+						const slots = this.materializeChildOrder(parentScope);
+						expectedChildOrder = topInOrder(slots, this.childSlotItems(parentScope), current.map(baseIdentity));
+						this.state.childOrders = { ...this.state.childOrders, [parentScope]: expectedChildOrder };
+					} else this.materializeChangedCompatibilityBaselines(previous, next);
+					this.state.order = next;
+					const orderChanged = next.some((id, index) => id !== previous[index]);
+					await this.saveState('batch_top', orderChanged
+						? { kind: 'top', ids: next.filter(id => current.some(item => item.id === id)), pins: this.pins() } : undefined);
+					if (parentScope !== undefined && !sameValue(this.state.childOrders[parentScope], expectedChildOrder))
+						throw Error('子事项顺序尚未生效，请先处理设置待确认');
 					result.applied = current.map(item => item.id);
 				} catch (error) {
 					this.state.order = previous;
 					let saved = false, uncertain = false;
 					try {
-						saved = await this.batchSaved(current[0]!,action,next);
+						saved = await this.batchSaved(current[0]!,action,next,parentScope,expectedChildOrder);
 					} catch { uncertain = true; }
 					if (saved) { this.state.order = next; result.applied = current.map(item => item.id); }
 					else result.failed = current.map(item => ({ id: item.id, title: item.title,
 						message: error instanceof Error ? error.message : '保存失败', uncertain }));
 				}
 			} else {
-				// Persist effective slots before newly pinning notes, including externally added IDs.
-				if (action.kind === 'pin' && action.value && current.some(item => !item.pinned)) await this.saveState('batch_pin_slots');
+				if (action.kind === 'pin') {
+					const previous = JSON.stringify(this.state.childOrders);
+					const materialized = parentScope !== undefined
+						? (this.materializeChildOrder(parentScope), [parentScope])
+						: this.materializeCompatibilityParents(current);
+					const childChanged = JSON.stringify(this.state.childOrders) !== previous;
+					// Preserve global pin slots and, for R4, persist every required compatibility baseline before pin/unpin.
+					if (childChanged || action.value && current.some(item => !item.pinned)) {
+						const expected = Object.fromEntries(materialized.map(parent => [parent, [...this.state.childOrders[parent]!] ]));
+						await this.saveState('batch_pin_slots');
+						if (Object.entries(expected).some(([parent, slots]) => !sameValue(this.state.childOrders[parent], slots)))
+							throw Error('子事项顺序尚未生效，请先处理设置待确认');
+					}
+				}
 				const wanted=action.value;
 				const field = action.kind === 'pin' ? 'pinned' : action.kind === 'developmentCompleted' ? 'development_completed' : action.kind;
 				for (const item of current) {
@@ -1040,7 +1200,7 @@ export class ArrangeStore {
 				const committed=result.applied;result.applied=[];
 				for(const id of committed){
 					const item=current.find(item=>item.id===id)!;let saved=false,uncertain=false;
-					try{saved=await this.batchSaved(item,action,expectedOrder);}catch{uncertain=true;}
+					try{saved=await this.batchSaved(item,action,expectedOrder,parentScope,expectedChildOrder);}catch{uncertain=true;}
 					if(saved)result.applied.push(id);
 					else result.failed.push({id,title:item.title,message:uncertain?'结果待确认，请重试读回':'目标值尚未保存',uncertain});
 				}
@@ -1048,9 +1208,9 @@ export class ArrangeStore {
 			return result;
 		});
 	}
-	configure(changes: Partial<Omit<ArrangeState, 'order' | 'achievedDays'>>): Promise<void> {
+	configure(changes: Partial<Omit<ArrangeState, 'order' | 'childOrders' | 'achievedDays'>>): Promise<void> {
 		return this.serial('configure', async () => {
-			if ('order' in changes) throw Error('请通过移动事项调整顺序');
+			if ('order' in changes || 'childOrders' in changes) throw Error('请通过移动事项调整顺序');
 			this.requireConfigFields(...Object.keys(changes));
 			Object.assign(this.state, changes); await this.saveState('configure');
 		});

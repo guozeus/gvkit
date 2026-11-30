@@ -13,7 +13,6 @@ import { configFingerprint, deviceArrangeTrace } from './arrangeTrace';
 import { ArrangeFeedback } from './arrangeFeedback';
 import { ArrangeBodyEditor } from './arrangeBodyEditor';
 import { ArrangeTips, renderArrangeTipsSettings } from './arrangeTips';
-import { isUuidV7 } from './fileIdCore';
 
 export const ARRANGE_VIEW = 'gvkit-arrange';
 const actions: Record<RowAction, { title: string; icon: string }> = {
@@ -1150,10 +1149,10 @@ export class ArrangeView extends ItemView {
 			if(!key)continue;
 			const reason=this.multiUnavailable(key,items);
 			button.setAttribute('aria-disabled',String(Boolean(reason)));
-			const label=this.multiFromChildren&&key==='top'?'主列表置顶':this.multiFromChildren&&key==='pin'?'钉住主列表位置':actions[key].title;
+			const label=actions[key].title;
 			button.title=reason||label;
 			button.setAttribute('aria-label',label);
-			if(key==='top'||key==='pin')button.lastElementChild!.textContent=this.multiFromChildren?(key==='top'?'主列表置顶':'主列表钉住'):(key==='top'?'置顶':'钉住');
+			if(key==='top'||key==='pin')button.lastElementChild!.textContent=key==='top'?'置顶':'钉住';
 			if(key==='pin'||key==='developmentCompleted'){
 				const values=items.map(item=>Boolean(key==='pin'?item.pinned:item.developmentCompleted));
 				button.setAttribute('aria-pressed',values.length&&values.every(Boolean)?'true':values.some(Boolean)?'mixed':'false');
@@ -1198,7 +1197,8 @@ export class ArrangeView extends ItemView {
 				const parent = this.store.items.find(item => item.id === action.value)?.occurrenceOf ?? action.value;
 				if (!(await this.preflightPaneTransition(this.selected, this.expectedParentId(this.selected, parent)))) throw Error('请先完成当前编辑');
 			}
-			result=await this.store.applyBatch(targets,action,(done,total)=>this.multiFeedback(`正在保存 ${done}/${total}`,true));
+			const parentScope = this.multiFromChildren && (action.kind === 'top' || action.kind === 'pin') ? this.selected ?? undefined : undefined;
+			result=await this.store.applyBatch(targets,action,(done,total)=>this.multiFeedback(`正在保存 ${done}/${total}`,true),parentScope);
 		}catch(error){result={applied:[],failed:targets.map(item=>({id:item.id,title:item.title,message:error instanceof Error?error.message:'保存失败'}))};}
 		this.busy=false;
 		const failed=new Set(result.failed.map(item=>item.id));
@@ -1214,13 +1214,16 @@ export class ArrangeView extends ItemView {
 			return false;
 		}
 		if(result.refreshError)new Notice(`已保存，刷新失败：${result.refreshError}`);
-		const label=action.kind==='pin'?(this.multiFromChildren?(action.value?'已钉住主列表位置':'已取消主列表钉住'):(action.value?'已钉住':'已取消钉住'))
+		const label=action.kind==='pin'?(action.value?'已钉住':'已取消钉住')
 			:action.kind==='developmentCompleted'?(action.value?'已设为AI已执行':'已取消AI已执行')
-			:action.kind==='top'?(this.multiFromChildren?'已置顶主列表（子事项顺序不变）':'已置于最前可用位置')
+			:action.kind==='top'?'已置于最前可用位置'
 			:action.kind==='date'?'已设置日期':'已修改上级';
 		this.multiFeedback(`${label} · ${original.length}项`);
 		if(action.kind==='top'){
-			const ids=new Set(original.map(item=>item.id)),first=this.store.state.order.find(id=>ids.has(id));
+			const ids=new Set(original.map(item=>item.id));
+			const first=this.multiFromChildren&&this.selected
+				?this.store.directChildren(this.selected).find(item=>ids.has(item.id))?.id
+				:this.store.state.order.find(id=>ids.has(id));
 			if(first)this.reveal(first,this.multiFromChildren?this.currentPane?.children:this.list);
 		}
 		return true;
@@ -1390,15 +1393,7 @@ export class ArrangeView extends ItemView {
 		return items;
 	}
 	private directChildren(id: string): ArrangeItem[] {
-		return this.store.items.filter(item => item.parent === id && (this.store.state.showCompletedChildren || !item.completedAt))
-			.sort((a, b) => {
-				const aId = a.occurrenceOf ?? a.id, bId = b.occurrenceOf ?? b.id;
-				const aTimed = isUuidV7(aId), bTimed = isUuidV7(bId);
-				if (aTimed !== bTimed) return aTimed ? 1 : -1;
-				if (!aTimed) return 0; // Keep the loaded order of legacy identities.
-				return aId.localeCompare(bId)
-					|| (a.occurrenceId ?? a.repeatInstance ?? a.id).localeCompare(b.occurrenceId ?? b.repeatInstance ?? b.id);
-			});
+		return this.store.directChildren(id);
 	}
 	private paintTitle(label: HTMLElement, title: string, searchable: boolean): void {
 		const query = searchable && this.searchOpen ? this.searchInput.value.trim().toLowerCase() : '';
@@ -1524,7 +1519,7 @@ export class ArrangeView extends ItemView {
 		const actionArea = row.createDiv('gvkit-arrange-actions');
 		for (const key of this.store.state.rowActions) {
 			if (dailyGoal && key === 'top' || !this.actionAvailable(key, item)) continue;
-			const button = iconButton(actionArea, this.actionLabel(key, item), actions[key].icon, event =>
+			const button = iconButton(actionArea, this.actionLabel(key, item, source !== 'main'), actions[key].icon, event =>
 				this.action(key, item, event, source));
 			if (key === 'pin' && item.pinned) button.addClass('is-active');
 			if (key === 'specialReminder') { button.toggleClass('is-active', Boolean(item.specialReminderAt)); button.setAttribute('aria-pressed', String(Boolean(item.specialReminderAt))); }
@@ -1540,7 +1535,8 @@ export class ArrangeView extends ItemView {
 				event.preventDefault();
 				this.itemMenu(item, event, undefined, source);
 			};
-		} else this.rowGesture(row, label, item, source);
+		}
+		this.rowGesture(row, label, item, source);
 	}
 	private goalReplaceButton(row: HTMLElement): void {
 		iconButton(row, '更换今天特产基础产出事项', 'refresh-cw', () => { void this.changeParent(null); })
@@ -1550,7 +1546,7 @@ export class ArrangeView extends ItemView {
 		let suppressClickUntil = 0;
 		row.addEventListener('click', event => {
 			if (Date.now() < suppressClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); return; }
-			if(this.multi.size&&!this.multiPreview){
+			if(source !== 'parent-children'&&this.multi.size&&!this.multiPreview){
 				event.preventDefault();event.stopImmediatePropagation();
 				if(!this.busy){const ids=new Set(this.multi);if(ids.has(item.id))ids.delete(item.id);else ids.add(item.id);this.setMulti([...ids]);}
 			}
@@ -1558,6 +1554,8 @@ export class ArrangeView extends ItemView {
 		label.addEventListener('contextmenu', event => event.preventDefault());
 		const start = (x: number, y: number, touch: boolean) => {
 			const doc = row.ownerDocument, win = doc.defaultView ?? window;
+			const parentSiblings = source === 'parent-children';
+			const allowSwipe = !parentSiblings;
 			this.cancelReorder?.();
 			this.trace('drag.press', { scope: row.parentElement === this.list ? 'main' : 'children', touch, ownerIsMainDocument: doc === document });
 			let dragging = false, moved = false, held = false, previewing = false;
@@ -1571,7 +1569,7 @@ export class ArrangeView extends ItemView {
 			const pressedBounds = row.getBoundingClientRect();
 			let preview: HTMLElement | null = null;
 			const beginDrag = () => {
-				if (row.parentElement !== this.list || this.busy || inMulti || item.pinned || item.completedAt || row.classList.contains('gvkit-arrange-daily-goal')) return;
+				if (!row.parentElement || this.busy || inMulti || item.pinned || item.completedAt || row.classList.contains('gvkit-arrange-daily-goal')) return;
 				// Keep the source in layout. A viewport preview cannot extend the
 				// list's scroll range or drift when edge scrolling moves the source.
 				preview = this.contentEl.cloneNode(false) as HTMLElement;
@@ -1590,7 +1588,11 @@ export class ArrangeView extends ItemView {
 				suppressClickUntil = Infinity;
 			};
 			const timer = win.setTimeout(() => {
-				if(!moved&&!inMulti&&!this.busy){held=previewing=true;this.multiFromChildren=row.parentElement!==this.list;this.setMulti([item.id],true);suppressClickUntil=Infinity;}
+				if(!moved&&!inMulti&&!this.busy){
+					held=true;suppressClickUntil=Infinity;
+					if(parentSiblings)beginDrag();
+					else{previewing=true;this.multiFromChildren=row.parentElement!==this.list;this.setMulti([item.id],true);}
+				}
 			}, 380);
 			const cleanup = () => {
 				win.clearTimeout(timer);
@@ -1610,10 +1612,8 @@ export class ArrangeView extends ItemView {
 				const distance=Math.hypot(clientX-x,clientY-y);
 				if(inMulti){if(distance>8)moved=true;return;}
 				if(previewing&&distance>8){
-					if(row.parentElement!==this.list){previewing=false;this.setMulti([]);moved=true;return;}
 					previewing=false;this.setMulti([]);moved=true;axis='other';beginDrag();
 				}
-				if(held&&row.parentElement!==this.list)return;
 				if (!dragging) {
 					const dx = clientX - x, dy = clientY - y;
 					if (Math.hypot(dx, dy) > 8) {
@@ -1622,7 +1622,7 @@ export class ArrangeView extends ItemView {
 						if (!held && !touch && !Platform.isMobileApp && Math.abs(dy) > Math.abs(dx) / 1.5) beginDrag();
 						axis ??= dx < -Math.abs(dy) * 1.5 ? 'left' : 'other';
 					}
-					if (!dragging && axis === 'left' && this.store.state.swipeAction !== 'none') {
+					if (!dragging && allowSwipe && axis === 'left' && this.store.state.swipeAction !== 'none') {
 						event.preventDefault();
 						row.style.transform = `translateX(${Math.max(-80, Math.min(0, dx))}px)`;
 					}
@@ -1635,7 +1635,7 @@ export class ArrangeView extends ItemView {
 				const first = container.querySelector<HTMLElement>('.gvkit-arrange-row:not(.is-completed):not(.gvkit-arrange-daily-goal)');
 				const scroller = row.closest<HTMLElement>('.gvkit-arrange-detail-scroll') ?? this.list;
 				const bounds = scroller.getBoundingClientRect();
-				// Above the list remains a real global-top destination, even outside the pane.
+				// Above the list remains a real top destination, even outside the pane.
 				topDrop = Boolean(first && clientY <= Math.max(bounds.top, first === row ? container.getBoundingClientRect().top : first.getBoundingClientRect().top));
 				if (topDrop) {
 					target = container.querySelector<HTMLElement>('.gvkit-arrange-row:not(.is-completed):not(.is-pinned):not(.is-dragging):not(.gvkit-arrange-daily-goal)');
@@ -1659,12 +1659,14 @@ export class ArrangeView extends ItemView {
 			const end = (event: Event) => {
 				const targetId = target?.dataset.id;
 				const key = this.store.state.swipeAction;
-				const swipe = !inMulti && !held && !dragging && axis === 'left' && x - lastX >= 56 && x - lastX > Math.abs(lastY - y) * 1.5;
+				const swipe = allowSwipe && !inMulti && !held && !dragging && axis === 'left' && x - lastX >= 56 && x - lastX > Math.abs(lastY - y) * 1.5;
 				if(previewing){previewing=false;this.multiPreview=false;this.input.blur();this.updateComposer();this.syncMulti();event.preventDefault();}
 				if (dragging || swipe) event.preventDefault();
 				this.trace('drag.release', { dragging, moves, target: Boolean(targetId), topDrop, swipe });
 				cleanup();
-				if (dragging && (topDrop || targetId)) void this.run(() => this.store.move(item.id, topDrop ? undefined : targetId, after));
+				if (dragging && (topDrop || targetId)) void this.run(() => source === 'main'
+					? this.store.move(item.id, topDrop ? undefined : targetId, after)
+					: this.store.moveChild(item.parent!, item.id, topDrop ? undefined : targetId, after));
 				else if (swipe && key !== 'none' && !this.busy) {
 					this.tips.start();
 					this.action(key, item, new win.MouseEvent('click', { clientX: lastX, clientY: lastY, view: win }), source);
@@ -1728,9 +1730,9 @@ export class ArrangeView extends ItemView {
 			this.cancelResize = end;
 		};
 	}
-	private actionLabel(key: RowAction, item: ArrangeItem): string {
-		if (item.parent && key === 'top') return '主列表置顶';
-		if (item.parent && key === 'pin') return '钉住主列表位置';
+	private actionLabel(key: RowAction, item: ArrangeItem, childScope = false): string {
+		if (!childScope && item.parent && key === 'top') return '主列表置顶';
+		if (!childScope && item.parent && key === 'pin') return '钉住主列表位置';
 		return actions[key].title;
 	}
 	private actionAvailable(key: RowAction, item: ArrangeItem): boolean {
@@ -1744,6 +1746,7 @@ export class ArrangeView extends ItemView {
 		if (!this.store.items.some(value => value.id === item.id)) return;
 		if (!this.actionAvailable(key, item)) return;
 		const fromChildren = source !== 'main', parentSiblings = source === 'parent-children';
+		const parentScope = item.parent && (fromChildren || pane) ? item.parent : null;
 		if (key === 'parent' && item.parent) {
 			if (parentSiblings || pane) { void this.select(item.parent); return; }
 			void this.select(item.parent).then(() => {
@@ -1751,13 +1754,18 @@ export class ArrangeView extends ItemView {
 				row?.scrollIntoView({ block: 'nearest' }); row?.addClass('is-located');
 			});
 		} else if (key === 'date') this.dateMenu(item, event, pane ?? this.paneForItem(item.id));
-		else if (key === 'top') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.top(item.id)).then(ok => {
-			if (ok) { this.reveal(item.id, fromChildren ? (source === 'parent-children' ? this.parentPane?.children : this.currentPane?.children) : this.list); if (fromChildren) new Notice('已置顶主列表，子事项顺序不变'); }
+		else if (key === 'top') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => parentScope
+			? this.store.topChild(parentScope, item.id) : this.store.top(item.id)).then(ok => {
+			if (ok) {
+				const container = fromChildren ? (source === 'parent-children' ? this.parentPane?.children : this.currentPane?.children)
+					: parentScope ? (this.parentPane?.itemId === parentScope ? this.parentPane.children : undefined) : this.list;
+				this.reveal(item.id, container);
+				if (parentScope && !container) new Notice('已置顶');
+			}
 		});
 		else if (key === 'specialReminder') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.toggleSpecialReminder(item.id)).then(ok => { if (ok) new Notice(this.store.items.find(value => value.id === item.id)?.specialReminderAt ? '已开启特别提醒' : '已关闭特别提醒'); });
-		else if (key === 'pin') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.togglePin(item.id)).then(ok => {
-			if (ok && fromChildren) new Notice('已更新主列表钉住位置，子事项顺序不变');
-		});
+		else if (key === 'pin') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => parentScope
+			? this.store.togglePinChild(parentScope, item.id) : this.store.togglePin(item.id));
 		else if (key === 'developmentCompleted') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.toggleDevelopmentCompleted(item.id));
 		else if (key === 'developmentProject') void this.runWithPaneSave(pane ?? this.paneForItem(item.id), () => this.store.toggleDevelopmentProject(item.id));
 		else if (key === 'changeParent') void this.changeParent(item.id, undefined, pane);
@@ -1808,10 +1816,11 @@ export class ArrangeView extends ItemView {
 			return row;
 		};
 		for (const key of ARRANGE_ACTIONS) {
-			const title = key === 'pin' && item.pinned ? (item.parent ? '取消主列表钉住' : '取消钉住')
+			const scoped = source !== 'main' || Boolean(pane);
+			const title = key === 'pin' && item.pinned ? (item.parent && !scoped ? '取消主列表钉住' : '取消钉住')
 				: key === 'specialReminder' ? (item.specialReminderAt ? '关闭特别提醒' : '开启特别提醒')
 				: key === 'developmentCompleted' && item.developmentCompleted ? '取消AI已执行'
-				: key === 'developmentProject' && item.developmentProject ? '取消开发工程' : this.actionLabel(key, item);
+				: key === 'developmentProject' && item.developmentProject ? '取消开发工程' : this.actionLabel(key, item, scoped);
 			const row = entry(title, actions[key].icon, () => this.action(key, item, event, source, pane));
 			if (key === 'specialReminder') {
 				const button = row.querySelector<HTMLButtonElement>('.gvkit-arrange-menu-action')!;

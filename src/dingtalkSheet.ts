@@ -1,6 +1,5 @@
 import { Modal, Plugin } from 'obsidian';
 import type { ArrangeStore } from './arrangeStore';
-import { isUuidV7 } from './fileIdCore';
 
 type Row = { id: string; parent: string; title: string };
 export type SheetTarget = { root: string; current(): boolean };
@@ -30,9 +29,8 @@ export class DingTalkSheets {
         const items = this.store.items.filter(row => !row.occurrenceOf || row.occurrenceOf === row.id);
         if (!items.some(row => row.id === root) || !this.store.sheetSourceReady(root))
             throw Error('等待原件同步，请核对事项标题和层级。');
-        const children = (parent: string): Row[] => items.filter(row => row.parent === parent)
-            .sort((a, b) => Number(isUuidV7(a.id)) - Number(isUuidV7(b.id))
-                || (isUuidV7(a.id) ? a.id.localeCompare(b.id) : 0))
+        const children = (parent: string): Row[] => this.store.directChildren(parent, true)
+            .filter(row => !row.occurrenceOf || row.occurrenceOf === row.id)
             .map(({ id, title }) => ({ id, title, parent }));
         return children(root).flatMap(group => [group, ...children(group.id)]);
     }
