@@ -448,6 +448,7 @@ export class ArrangeView extends ItemView {
 	private list!: HTMLElement;
 	private detail!: HTMLElement;
 	private detailGrip!: HTMLElement;
+	private detailSplitter!: HTMLElement;
 	private currentPane: DetailPane | null = null;
 	private parentPane: DetailPane | null = null;
 	private area!: HTMLElement;
@@ -475,6 +476,7 @@ export class ArrangeView extends ItemView {
 	private restoreHeader: (() => void) | null = null;
 	private cancelReorder: (() => void) | null = null;
 	private cancelResize: (() => void) | null = null;
+	private detailPaneRatio = .38;
 	private composerComposing = false;
 	private caretFrame: number | null = null;
 	private panes(): DetailPane[] { return [this.parentPane, this.currentPane].filter((pane): pane is DetailPane => Boolean(pane)); }
@@ -683,6 +685,13 @@ export class ArrangeView extends ItemView {
 		this.detailGrip = this.detail.createDiv('gvkit-arrange-panel-grip');
 		this.detailGrip.setAttribute('aria-label', '拖动调整详情高度');
 		this.panelGesture(this.detailGrip);
+		this.detailSplitter = this.detail.createDiv({ cls: 'gvkit-arrange-detail-splitter', attr: {
+			role: 'separator', 'aria-label': '拖动调整上级与当前事项详情高度', 'aria-orientation': 'horizontal',
+		} });
+		this.detailHeightGesture(this.detailSplitter);
+		const detailSize = new ResizeObserver(() => this.applyDetailPaneRatio());
+		detailSize.observe(this.detail);
+		this.register(() => detailSize.disconnect());
 		const composer = root.createDiv('gvkit-arrange-composer');
 		this.createTip = composer.createDiv({ cls: 'gvkit-arrange-create-tip', attr: { role: 'status', 'aria-live': 'polite' } });
 		this.createTip.hidden = true;
@@ -1730,6 +1739,52 @@ export class ArrangeView extends ItemView {
 			this.cancelResize = end;
 		};
 	}
+	private detailHeightGesture(divider: HTMLElement): void {
+		divider.onpointerdown = event => {
+			if (Platform.isMobileApp || event.button !== 0 || this.detail.hidden || !this.parentPane || !this.currentPane) return;
+			event.preventDefault();
+			this.cancelResize?.(); this.cancelReorder?.();
+			divider.setPointerCapture(event.pointerId);
+			divider.addClass('is-resizing');
+			let moved = false;
+			const move = (e: PointerEvent) => {
+				if (e.pointerId !== event.pointerId || !this.parentPane || !this.currentPane) return;
+				const available = this.detailPaneAvailableHeight();
+				if (available <= 0) return;
+				if (!moved) this.tips.start();
+				moved = true;
+				const top = this.parentPane.root.getBoundingClientRect().top;
+				const minimum = Math.min(144, available / 2);
+				const height = Math.max(minimum, Math.min(available - minimum, e.clientY - top));
+				this.detailPaneRatio = height / available;
+				this.applyDetailPaneRatio();
+			};
+			const end = () => {
+				divider.removeEventListener('pointermove', move); divider.removeEventListener('pointerup', end);
+				divider.removeEventListener('pointercancel', end); divider.removeEventListener('lostpointercapture', end);
+				window.removeEventListener('blur', end);
+				divider.removeClass('is-resizing');
+				if (divider.hasPointerCapture(event.pointerId)) divider.releasePointerCapture(event.pointerId);
+				this.cancelResize = null;
+			};
+			divider.addEventListener('pointermove', move); divider.addEventListener('pointerup', end);
+			divider.addEventListener('pointercancel', end); divider.addEventListener('lostpointercapture', end);
+			window.addEventListener('blur', end);
+			this.cancelResize = end;
+		};
+	}
+	private detailPaneAvailableHeight(): number {
+		return this.detail.clientHeight - this.detailGrip.getBoundingClientRect().height
+			- this.detailSplitter.getBoundingClientRect().height;
+	}
+	private applyDetailPaneRatio(): void {
+		if (Platform.isMobileApp || this.detail.hidden || !this.parentPane || !this.currentPane) return;
+		const available = this.detailPaneAvailableHeight();
+		if (available <= 0) return;
+		const minimum = Math.min(144, available / 2);
+		const height = Math.max(minimum, Math.min(available - minimum, available * this.detailPaneRatio));
+		this.detail.style.setProperty('--gvkit-arrange-parent-height', `${height}px`);
+	}
 	private actionLabel(key: RowAction, item: ArrangeItem, childScope = false): string {
 		if (!childScope && item.parent && key === 'top') return '主列表置顶';
 		if (!childScope && item.parent && key === 'pin') return '钉住主列表位置';
@@ -1981,13 +2036,15 @@ export class ArrangeView extends ItemView {
 		const currentId = current?.id ?? null;
 		const parentId = this.expectedParentId(currentId);
 		if (preflight && !(await this.preflightPaneTransition(currentId, parentId))) return false;
+		if (Boolean(this.choosingParent) || !currentId || (this.currentPane?.itemId ?? null) !== currentId
+			|| (this.parentPane?.itemId ?? null) !== parentId) this.cancelResize?.();
 		if (this.currentPane && this.currentPane.itemId !== currentId) { this.currentPane.destroy(); this.currentPane = null; }
 		if (this.parentPane && this.parentPane.itemId !== parentId) { this.parentPane.destroy(); this.parentPane = null; }
 		if (!current) { this.selected = null; current = undefined; }
 		const parent = parentId ? this.store.items.find(item => item.id === parentId) : undefined;
 		const host = this.paneHost();
 		if (parent) {
-			if (!this.parentPane) this.parentPane = new DetailPane(this.detail, this.currentPane?.root ?? null, parent, 'parent', host);
+			if (!this.parentPane) this.parentPane = new DetailPane(this.detail, this.detailSplitter, parent, 'parent', host);
 			else this.parentPane.refresh(parent);
 		}
 		if (current) {
@@ -1997,6 +2054,7 @@ export class ArrangeView extends ItemView {
 		this.detail.toggleClass('has-parent-pane', Boolean(this.parentPane));
 		this.detail.hidden = Boolean(this.choosingParent) || !this.currentPane;
 		this.detail.toggleClass('is-full', this.full);
+		this.applyDetailPaneRatio();
 		return true;
 	}
 	private async setPaneReward(pane: DetailPane, item: ArrangeItem, points: number): Promise<void> {
