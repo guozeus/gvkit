@@ -436,6 +436,8 @@ export class ArrangeView extends ItemView {
 	private searchInput!: HTMLInputElement;
 	private includeCompleted = false;
 	private searchDate: { day: string; grain: DateGrain } | null = null;
+	private showAllItemDates = false;
+	private showAllDatesButton!: HTMLButtonElement;
 	private completedButton!: HTMLButtonElement;
 	private dateButton!: HTMLButtonElement;
 	private dateBar!: HTMLElement;
@@ -665,6 +667,9 @@ export class ArrangeView extends ItemView {
 		this.searchBar.hidden = true;
 		this.searchInput = this.searchBar.createEl('input', { type: 'search', attr: { placeholder: '搜索事项标题', 'aria-label': '搜索事项标题' } });
 		this.searchInput.oninput = () => { if(this.busy&&this.multi.size)return; this.clearMultiForScope(); this.paintLists(); this.list.scrollTop = 0; };
+		this.showAllDatesButton = iconButton(this.searchBar, '显示所有事项日期', 'calendar-days', () => {
+			this.showAllItemDates = !this.showAllItemDates; this.syncSearch(); this.paintLists();
+		});
 		this.multiAllButton = iconButton(this.searchBar, '全选搜索结果', 'square-check-big', () => this.selectAllResults());
 		this.completedButton = iconButton(this.searchBar, '包含已完成', 'list-checks', () => {
 			if(this.busy&&this.multi.size)return;this.clearMultiForScope();this.includeCompleted = !this.includeCompleted; this.syncSearch(); this.paintLists(); this.list.scrollTop = 0;
@@ -904,7 +909,7 @@ export class ArrangeView extends ItemView {
 		this.datePicker?.modal.restoreFromUpdate(snapshot.state);
 	}
 	private rememberForUpdate(dateUpdate: {kind: 'composer' | 'item' | 'batch'; id?: string; state: DatePickerUpdate} | null): void {
-		const { filter, hierarchyFilter, selected, full, searchOpen, searchScroll, searchDate, includeCompleted } = this;
+		const { filter, hierarchyFilter, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates } = this;
 		const scrolls = new Map(this.scrolls);
 		const query = this.searchInput.value, scroll = this.list.scrollTop;
 		const { height, maxHeight } = this.detail.style;
@@ -917,7 +922,7 @@ export class ArrangeView extends ItemView {
 		const choosingParent = this.choosingParent ? {...this.choosingParent} : null;
 		const parentError = this.parentError.textContent, parentErrorHidden = this.parentError.hidden;
 		(this.leaf as ReloadLeaf).gvkitResumeArrange = async view => {
-			Object.assign(view, { filter, hierarchyFilter, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, scrolls });
+			Object.assign(view, { filter, hierarchyFilter, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates, scrolls });
 			view.searchInput.value = query;
 			view.syncSearch();
 			view.paintLists();
@@ -1440,8 +1445,10 @@ export class ArrangeView extends ItemView {
 		this.searchBar.hidden = !this.searchOpen;
 		this.searchButton.setAttribute('aria-pressed', String(this.searchOpen));
 		this.multiAllButton.hidden = Boolean(this.choosingParent);
+		this.showAllDatesButton.hidden = Boolean(this.choosingParent);
 		this.completedButton.hidden = Boolean(this.choosingParent);
 		this.dateButton.hidden = Boolean(this.choosingParent);
+		this.showAllDatesButton.setAttribute('aria-pressed', String(this.showAllItemDates));
 		this.completedButton.setAttribute('aria-pressed', String(this.includeCompleted));
 		this.dateButton.setAttribute('aria-pressed', String(Boolean(this.searchDate)));
 		this.dateBar.hidden = !this.searchOpen || !this.searchDate || Boolean(this.choosingParent);
@@ -1519,11 +1526,12 @@ export class ArrangeView extends ItemView {
 			label.title = `${item.title} · ${item.date}${item.date < this.today && !item.completedAt ? ' · 逾期' : ''}`;
 			if (!item.completedAt && item.date < this.today) label.addClass('is-overdue');
 		}
-		const dateText = item.occurrenceId && item.date ? item.date : rowDateLabel(item, this.today);
+		const dateText = item.occurrenceId && item.date ? item.date : rowDateLabel(item, this.today)
+			|| (this.showAllItemDates && item.date ? relativeDate(item.date, this.today, Boolean(item.completedAt)) : '');
 		if (dateText) {
 			const hint = row.createEl('button', { cls: 'gvkit-arrange-row-date', text: dateText, attr: { type: 'button', title: item.date!, 'aria-label': `设置日期：${item.date}` } });
 			hint.onclick = event => { event.stopPropagation(); this.dateMenu(item, event, this.paneForItem(item.id)); };
-			hint.toggleClass('is-overdue', item.date! < this.today);
+			hint.toggleClass('is-overdue', !item.completedAt && item.date! < this.today);
 		}
 		const actionArea = row.createDiv('gvkit-arrange-actions');
 		for (const key of this.store.state.rowActions) {
