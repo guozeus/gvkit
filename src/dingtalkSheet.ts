@@ -1,7 +1,6 @@
-import { Modal, Plugin } from 'obsidian';
+import { Modal, Notice, Plugin } from 'obsidian';
 import type { ArrangeStore } from './arrangeStore';
 
-type Row = { id: string; parent: string; title: string };
 export type SheetTarget = { root: string; current(): boolean };
 
 const preciseLink = (value: string): string => {
@@ -25,17 +24,14 @@ export class DingTalkSheets {
     private panel?: Modal;
     constructor(private plugin: Plugin, private store: ArrangeStore) {}
 
-    private rows(root: string): Row[] {
-        const items = this.store.items.filter(row => !row.occurrenceOf || row.occurrenceOf === row.id);
-        if (!items.some(row => row.id === root) || !this.store.sheetSourceReady(root))
-            throw Error('等待原件同步，请核对事项标题和层级。');
-        const children = (parent: string): Row[] => this.store.directChildren(parent, true)
-            .filter(row => !row.occurrenceOf || row.occurrenceOf === row.id)
-            .map(({ id, title }) => ({ id, title, parent }));
-        return children(root).flatMap(group => [group, ...children(group.id)]);
-    }
-
-    open(target: SheetTarget) {
+    async open(target: SheetTarget) {
+        let saved: Awaited<ReturnType<ArrangeStore['getSheetPublication']>>;
+        try { saved = await this.store.getSheetPublication(target.root); }
+        catch (error) {
+            new Notice(error instanceof Error ? error.message : '暂时无法读取发布配置');
+            return;
+        }
+        if (!target.current()) return;
         this.panel?.close();
         const modal = new Modal(this.plugin.app);
         this.panel = modal;
@@ -45,6 +41,15 @@ export class DingTalkSheets {
         const message = el.createEl('p', { text: '粘贴钉钉表格页签链接' });
         const input = el.createEl('input', { type: 'url', placeholder: '粘贴钉钉表格链接' });
         input.style.fontSize = '16px';
+        input.value = saved.url;
+        const label = el.createEl('label', { text: '附注缩进（全角空格数）' });
+        const indent = label.createEl('input', { type: 'number' });
+        indent.min = '1';
+        indent.max = '20';
+        indent.step = '1';
+        indent.value = String(saved.noteIndent);
+        indent.style.width = '5em';
+        indent.style.fontSize = '16px';
         const confirm = el.createEl('button', { text: '确定' });
         let active = true;
         modal.onClose = () => { active = false; if (this.panel === modal) this.panel = undefined; };
@@ -56,8 +61,8 @@ export class DingTalkSheets {
                 const link = preciseLink(input.value);
                 await this.store.load('sheet-bind');
                 if (!active || !target.current()) return;
-                const order = this.rows(target.root).map(row => row.id);
-                await this.store.setSheetPublication(target.root, link, order);
+                if (!this.store.sheetSourceReady(target.root)) throw Error('等待原件同步，请核对事项标题和层级。');
+                await this.store.setSheetPublication(target.root, link, indent.valueAsNumber);
                 if (!active || !target.current()) return;
                 el.empty();
                 el.createEl('p', { text: '已保存，后台将自动核对并同步。' });

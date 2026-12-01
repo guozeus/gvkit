@@ -611,11 +611,24 @@ export class ArrangeStore {
 	sheetSourceReady(root: string): boolean {
 		return !this.unknownRelations && !this.uncertainIds.has(root) && !this.uncertainParents.has(root);
 	}
-	setSheetPublication(id: string, url: string, order: string[]): Promise<void> {
+	async getSheetPublication(id: string): Promise<{ url: string; noteIndent: number }> {
+		const item = this.items.find(value => value.id === id && !value.occurrenceId);
+		const file = item && this.app.vault.getAbstractFileByPath(item.path);
+		if (!(file instanceof TFile)) throw Error('事项已移动或删除，请刷新后重试');
+		const { fields } = documentParts(await this.app.vault.read(file));
+		const value = fields.dingtalk_sheet as { url?: unknown; note_indent?: unknown } | undefined;
+		const indent = value?.note_indent;
+		return {
+			url: typeof value?.url === 'string' ? value.url : '',
+			noteIndent: typeof indent === 'number' && Number.isInteger(indent) && indent >= 1 && indent <= 20 ? indent : 2,
+		};
+	}
+	setSheetPublication(id: string, url: string, noteIndent: number): Promise<void> {
 		return this.serial('setSheetPublication', async () => {
 			const item = this.items.find(value => value.id === id && !value.occurrenceId);
 			if (!item) throw Error('事项已移动或删除，请刷新后重试');
-			await this.patch(id, { dingtalk_sheet: { url, order } });
+			if (!Number.isInteger(noteIndent) || noteIndent < 1 || noteIndent > 20) throw Error('附注缩进请输入 1–20 个全角空格');
+			await this.patch(id, { dingtalk_sheet: { url, note_indent: noteIndent } });
 			await this.load();
 		});
 	}
