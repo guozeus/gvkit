@@ -1,0 +1,8 @@
+{
+  "id": "zhouyou-producer-sync",
+  "name": "宙游制作人文档同步",
+  "version": "1.1.1",
+  "minAppVersion": "1.6.0",
+  "description": "手动将制作人 Obsidian 文档同步到宙游产品管理系统，并按需发布业务版本。",
+  "author": "Zhouyou"
+}

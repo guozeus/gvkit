@@ -1,0 +1,254 @@
+const { Plugin, PluginSettingTab, Setting, Notice, Modal, FuzzySuggestModal, requestUrl, parseYaml } = require("obsidian");
+const { createHash, randomUUID } = require("node:crypto");
+const DEFAULT_SETTINGS = { syncUrl: "", token: "" };
+const MANAGED_KEYS = ["zhou_source_id", "zhou_document_id", "zhou_product_id", "zhou_record_version", "zhou_operation_id", "zhou_operation_hash", "zhou_operation_record_version", "zhou_operation_document_id"];
+
+function stripManagedFrontmatter(content) {
+  const newline = String(content ?? "").includes("\r\n") ? "\r\n" : "\n";
+  const normalized = String(content ?? "").replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines[0] !== "---") return String(content ?? "");
+  const end = lines.indexOf("---", 1);
+  if (end < 0) return String(content ?? "");
+  const kept = lines.slice(1, end).filter((line) => !/^(zhou_source_id|zhou_document_id|zhou_product_id|zhou_record_version|zhou_operation_id|zhou_operation_hash|zhou_operation_record_version|zhou_operation_document_id)\s*:/.test(line));
+  return kept.some(line => line.trim()) ? ["---", ...kept, "---", ...lines.slice(end + 1)].join(newline) : lines.slice(end + 1).join(newline);
+}
+
+class ProductPicker extends FuzzySuggestModal {
+  constructor(app, products, resolve) { super(app); this.products = products; this.resolve = resolve; this.setPlaceholder("选择该制作人文档所属产品"); }
+  getItems() { return this.products; }
+  getItemText(item) { return item.name; }
+  onChooseItem(item) { if (this.resolve) { const done = this.resolve; this.resolve = null; done(item); } }
+  onClose() {
+    // Obsidian closes the picker before delivering the selected item in the same turn.
+    Promise.resolve().then(() => { if (this.resolve) { const done = this.resolve; this.resolve = null; done(null); } });
+  }
+}
+
+class PromptModal extends Modal {
+  constructor(app, resolve) { super(app); this.resolve = resolve; this.value = ""; }
+  onOpen() {
+    this.titleEl.setText("发布制作人文档业务版本");
+    const input = this.contentEl.createEl("textarea", { attr: { placeholder: "本次修改或补充了什么" } });
+    input.style.width = "100%"; input.style.minHeight = "120px";
+    input.addEventListener("input", () => { this.value = input.value; });
+    const submit = this.contentEl.createEl("button", { text: "确认" });
+    submit.addEventListener("click", () => {
+      const value = this.value.trim();
+      if (!value) return new Notice("请填写本次版本更新说明");
+      const done = this.resolve; this.resolve = null; this.close(); done(value);
+    });
+  }
+  onClose() { this.contentEl.empty(); if (this.resolve) { const done = this.resolve; this.resolve = null; done(null); } }
+}
+
+class SyncRecoveryModal extends Modal {
+  constructor(app, current, localContent, resolve) { super(app); this.current = current; this.localContent = localContent; this.resolve = resolve; }
+  onOpen() {
+    this.titleEl.setText("核对并恢复当前笔记同步");
+    this.contentEl.createEl("p", { text: `系统文档：${this.current.title}；记录版本 ${this.current.recordVersion}；业务版本 V${this.current.currentVersionNo}` });
+    this.contentEl.createEl("p", { text: "本次只更新本地同步基线，不确认旧操作成功、不写入或发布。下一次“同步最新内容”将提交本地正文；需要保留系统改动时，请取消并先合并。" });
+    for (const [label, content] of [["系统当前正文", this.current.content], ["本地当前正文", this.localContent]]) {
+      this.contentEl.createEl("h4", { text: label });
+      const area = this.contentEl.createEl("textarea", { attr: { "aria-label": label } });
+      area.value = content; area.readOnly = true; area.style.width = "100%"; area.style.minHeight = "120px";
+    }
+    const cancel = this.contentEl.createEl("button", { text: "取消，保留原绑定" });
+    cancel.addEventListener("click", () => this.close());
+    const accept = this.contentEl.createEl("button", { text: "已核对，采用当前版本作为同步基线" });
+    accept.addEventListener("click", () => { const done = this.resolve; this.resolve = null; this.close(); done?.(true); });
+  }
+  onClose() { this.contentEl.empty(); const done = this.resolve; this.resolve = null; done?.(false); }
+}
+
+class ZhouyouProducerSyncPlugin extends Plugin {
+  async onload() {
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    this.syncingFiles = new Set();
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      void this.updateBinding(file, () => {}, oldPath).catch(() => new Notice("笔记改名后的同步绑定保存失败，请先恢复原路径再同步", 8000));
+    }));
+    this.addSettingTab(new ZhouyouProducerSyncSettings(this.app, this));
+    this.addCommand({ id: "sync-latest", name: "同步最新内容", callback: () => this.syncActiveFile(false) });
+    this.addCommand({ id: "publish-version", name: "发布新版本", callback: () => this.syncActiveFile(true) });
+    this.addCommand({ id: "reconcile-current", name: "核对并恢复当前笔记同步", callback: () => this.reconcileActiveFile() });
+  }
+  async saveSettings() {
+    const fields = { syncUrl: this.settings.syncUrl, token: this.settings.token };
+    const operation = (this.bindingWrites ?? Promise.resolve()).then(async () => {
+      const saved = { ...this.settings, ...fields }; await this.saveData(saved); this.settings = saved;
+    });
+    this.bindingWrites = operation.catch(() => {}); return operation;
+  }
+  async updateBinding(file, change, oldPath) {
+    const bindingPath = file.path;
+    // 所有笔记及设置共用插件原有私有数据文件；先持久化，再发请求或清理旧属性。
+    const operation = (this.bindingWrites ?? Promise.resolve()).then(async () => {
+      this.settings ??= { ...DEFAULT_SETTINGS };
+      const bindings = { ...(this.settings.noteBindings ?? {}) };
+      // 不以可能迟到的 metadataCache 建新来源；从当前文件的原属性迁移稳定 ID。
+      const original = await this.app.vault.cachedRead(file);
+      const match = String(original).match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+      const legacy = match ? parseYaml(match[1]) ?? {} : {};
+      const previous = bindings[oldPath || bindingPath];
+      if (oldPath && !previous) return {};
+      if (oldPath && bindings[bindingPath] && bindings[bindingPath].zhou_source_id !== previous.zhou_source_id) throw new Error("目标笔记路径已有不同同步绑定，请恢复原路径后核对");
+      const next = { ...(previous ?? Object.fromEntries(MANAGED_KEYS.filter(key => legacy[key] != null).map(key => [key, legacy[key]]))) };
+      if (previous && legacy.zhou_source_id && legacy.zhou_source_id !== previous.zhou_source_id) throw new Error("笔记中的旧同步来源与插件绑定不一致，请核对后再同步");
+      change(next, original);
+      if (oldPath && oldPath !== bindingPath) delete bindings[oldPath];
+      bindings[bindingPath] = next;
+      const saved = { ...this.settings, noteBindings: bindings };
+      await this.saveData(saved);
+      this.settings = saved;
+      return next;
+    });
+    this.bindingWrites = operation.catch(() => {});
+    return operation;
+  }
+  endpoint() {
+    const value = String(this.settings.syncUrl ?? "").trim().replace(/\/+$/, "");
+    if (!value) throw new Error("请先填写产品管理系统同步地址");
+    return value.endsWith("/api/producer-documents/obsidian-sync") ? value : `${value}/api/producer-documents/obsidian-sync`;
+  }
+  async call(action, payload = {}) {
+    const token = String(this.settings.token ?? "").trim();
+    if (!token) throw new Error("请先填写个人同步令牌");
+    const response = await requestUrl({ url: this.endpoint(), method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ action, ...payload }), throw: false });
+    const data = response.json;
+    if (response.status < 200 || response.status >= 300 || !data || data.code !== 0) {
+      const recovery = ["OBSIDIAN_SYNC_OPERATION_UNCONFIRMED", "OBSIDIAN_SYNC_RECORD_VERSION_CONFLICT"].includes(data?.code)
+        ? " 请执行“核对并恢复当前笔记同步”，先核对两端正文。" : "";
+      throw new Error((data?.message || `同步失败（${response.status}）`) + recovery);
+    }
+    return data.data;
+  }
+  async selectProduct() {
+    const data = await this.call("list_products");
+    const products = Array.isArray(data?.products) ? data.products : [];
+    if (!products.length) throw new Error("当前账号没有可同步的产品");
+    return await new Promise((resolve) => new ProductPicker(this.app, products, resolve).open());
+  }
+  async reconcileActiveFile() {
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== "md") return new Notice("请先打开要核对的 Markdown 文档", 8000);
+    this.syncingFiles ??= new Set();
+    if (this.syncingFiles.has(file)) return new Notice("这份文档正在同步，请等待本次结果", 8000);
+    this.syncingFiles.add(file);
+    const progress = new Notice("正在只读核对系统中的原文档…", 0);
+    try {
+      const binding = await this.updateBinding(file, () => {});
+      const sourceId = String(binding.zhou_source_id ?? "").trim(), productId = String(binding.zhou_product_id ?? "").trim();
+      const documentId = String(binding.zhou_document_id ?? "").trim();
+      if (!sourceId || !productId) throw new Error("当前笔记尚无稳定同步来源，请先执行同步最新内容；不会按名称猜测原文档");
+      const originalBinding = JSON.stringify(binding), originalEndpoint = this.endpoint(), originalCredential = this.settings.token;
+      const current = await this.call("read_current", { sourceId, productId, documentId: documentId || null });
+      if (current?.sourceId !== sourceId || current?.productId !== productId || !current?.documentId
+        || (documentId && current.documentId !== documentId) || typeof current.content !== "string"
+        || !Number.isInteger(current.recordVersion) || current.recordVersion < 1
+        || createHash("sha256").update(current.content, "utf8").digest("hex") !== current.contentHash) throw new Error("原文档读取结果不完整或来源不一致，保留原绑定");
+      if (current.documentStatus !== "active") throw new Error("原文档已归档，不能恢复保存或发布");
+      const localContent = stripManagedFrontmatter(await this.app.vault.cachedRead(file));
+      progress.hide?.();
+      const accepted = await new Promise(resolve => new SyncRecoveryModal(this.app, current, localContent, resolve).open());
+      if (!accepted) { new Notice("已取消核对，原绑定与正文保持不变"); return; }
+      if (this.endpoint() !== originalEndpoint || this.settings.token !== originalCredential) throw new Error("同步地址或身份设置已变化，请重新核对；原绑定未变");
+      if (stripManagedFrontmatter(await this.app.vault.cachedRead(file)) !== localContent) throw new Error("核对期间本地正文已变化，请重新核对；原绑定未变");
+      await this.updateBinding(file, (next, original) => {
+        if (JSON.stringify(next) !== originalBinding) throw new Error("核对期间本地绑定已变化，请重新核对");
+        if (stripManagedFrontmatter(original) !== localContent || this.endpoint() !== originalEndpoint || this.settings.token !== originalCredential) throw new Error("核对期间正文或身份已变化，请重新核对；原绑定未变");
+        // 人工结束原未确认尝试，保留其编号供回查，不把读取当前正文当作旧操作ACK。
+        next.lastSyncRecovery = { recordVersion: current.recordVersion, contentHash: current.contentHash,
+          previousOperationId: next.zhou_operation_id ?? null, previousOperationHash: next.zhou_operation_hash ?? null,
+          previousRecordVersion: next.zhou_record_version ?? null };
+        next.zhou_document_id = current.documentId; next.zhou_record_version = current.recordVersion;
+        delete next.zhou_operation_id; delete next.zhou_operation_hash;
+        delete next.zhou_operation_record_version; delete next.zhou_operation_document_id;
+      });
+      new Notice("已更新同步基线，尚未写入系统；请执行同步最新内容。上次发布是否成功请查系统版本历史", 10000);
+    } catch (error) { new Notice(error instanceof Error ? error.message : "原文档核对失败，保留原绑定", 8000); }
+    finally { progress.hide?.(); this.syncingFiles.delete(file); }
+  }
+  async syncActiveFile(publish) {
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== "md") return new Notice("请先打开要同步的 Markdown 文档", 8000);
+    this.syncingFiles ??= new Set();
+    if (this.syncingFiles.has(file)) return new Notice("这份文档正在同步，请等待本次结果", 8000);
+    this.syncingFiles.add(file);
+    const progress = new Notice("正在准备同步…", 0);
+    const showProgress = message => { if (progress.setMessage) progress.setMessage(message); };
+    try {
+      const binding = await this.updateBinding(file, () => {});
+      let productId = String(binding.zhou_product_id ?? "").trim();
+      if (!productId) { showProgress("正在读取可同步项目，请选择项目…"); const selected = await this.selectProduct(); if (!selected) { new Notice("已取消同步"); return; } productId = selected.id; }
+      let changeSummary = "";
+      if (publish) { changeSummary = await new Promise(resolve => new PromptModal(this.app, resolve).open()); if (!changeSummary) return; }
+      let sourceId = "", documentId = "", recordVersion = null;
+      // 必须先在插件数据文件持久化稳定来源；网络请求还未开始。
+      await this.updateBinding(file, next => {
+        sourceId = String(next.zhou_source_id ?? "").trim() || randomUUID();
+        const existingProduct = String(next.zhou_product_id ?? "").trim();
+        if (existingProduct && existingProduct !== productId) throw new Error("本地所属产品已变化，请核对后同步");
+        next.zhou_source_id = sourceId; next.zhou_product_id = productId;
+        documentId = String(next.zhou_document_id ?? "").trim();
+        const rv = next.zhou_record_version == null ? null : Number(next.zhou_record_version);
+        recordVersion = Number.isInteger(rv) && rv > 0 ? rv : null;
+      });
+      // 仅在稳定绑定已经保存后，原子移除插件自己的旧属性，保留用户属性及正文。
+      const original = await this.app.vault.cachedRead(file);
+      if (stripManagedFrontmatter(original) !== original) {
+        await this.app.vault.process(file, original => stripManagedFrontmatter(original));
+      }
+      const content = stripManagedFrontmatter(await this.app.vault.cachedRead(file));
+      const payload = {
+        sourceId, documentId: documentId || null, recordVersion, productId,
+        title: file.basename, content, sourceRevision: createHash("sha256").update(content, "utf8").digest("hex"), changeSummary,
+      };
+      const action = publish ? "publish" : "sync";
+      const payloadHash = createHash("sha256").update(JSON.stringify({ action, ...payload }), "utf8").digest("hex");
+      let operationId = "";
+      await this.updateBinding(file, next => {
+        if (String(next.zhou_source_id ?? "").trim() !== sourceId || String(next.zhou_product_id ?? "").trim() !== productId) throw new Error("本地稳定来源已变化，请核对后同步");
+        const pendingId = String(next.zhou_operation_id ?? "").trim();
+        if (pendingId) {
+          if (String(next.zhou_operation_hash ?? "") !== payloadHash
+            || (next.zhou_operation_record_version ?? null) !== recordVersion
+            || String(next.zhou_operation_document_id ?? "") !== documentId) {
+            throw new Error("上次同步结果尚未确认，而内容、动作或记录版本已经变化；先恢复原内容重试确认，或查看系统中的原文档，不能自动覆盖");
+          }
+          operationId = pendingId;
+        } else {
+          operationId = randomUUID();
+          next.zhou_operation_id = operationId; next.zhou_operation_hash = payloadHash;
+          next.zhou_operation_record_version = recordVersion; next.zhou_operation_document_id = documentId;
+        }
+      });
+      // 未提供版本数组表示保留已有绑定；插件不把普通同步解释成清空绑定。
+      showProgress("正在发送正文并等待服务器确认，请勿重复点击…");
+      const result = await this.call(action, { ...payload, operationId });
+      const acknowledgedId = String(result?.documentId ?? "").trim(), acknowledgedVersion = Number(result?.recordVersion);
+      if (!acknowledgedId || !Number.isInteger(acknowledgedVersion) || acknowledgedVersion < 1) throw new Error("同步结果缺少稳定文档 ID 或记录版本；保留原操作用于重试");
+      showProgress("服务器已确认，正在保存同步结果…");
+      await this.updateBinding(file, next => {
+        if (String(next.zhou_source_id ?? "").trim() !== sourceId || String(next.zhou_operation_id ?? "").trim() !== operationId) throw new Error("本地同步操作已变化，不能用旧响应替换新操作");
+        next.zhou_document_id = acknowledgedId; next.zhou_record_version = acknowledgedVersion;
+        delete next.zhou_operation_id; delete next.zhou_operation_hash;
+        delete next.zhou_operation_record_version; delete next.zhou_operation_document_id;
+      });
+      new Notice(result.documentStatus === "archived" ? "上次操作已确认；当前文档已归档，不能继续保存或发布" : result.outcome === "already-applied" ? "已确认上次同步结果，没有重复写入或发布" : publish ? `已发布业务版本 V${result.currentVersionNo}` : "已同步最新内容");
+    } catch (error) { new Notice(error instanceof Error ? error.message : "制作人文档同步失败", 8000); }
+    finally { progress.hide?.(); this.syncingFiles.delete(file); }
+  }
+}
+
+class ZhouyouProducerSyncSettings extends PluginSettingTab {
+  constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
+  display() {
+    const { containerEl } = this; containerEl.empty(); containerEl.createEl("h2", { text: "宙游制作人文档同步" });
+    new Setting(containerEl).setName("同步地址").setDesc("在产品管理系统“制作人文档 → Obsidian 同步设置”中复制。").addText((text) => text.setValue(this.plugin.settings.syncUrl).onChange(async (value) => { this.plugin.settings.syncUrl = value.trim(); await this.plugin.saveSettings(); }));
+    new Setting(containerEl).setName("个人同步令牌").setDesc("令牌只在产品管理系统生成时显示一次。").addText((text) => { text.inputEl.type = "password"; text.setValue(this.plugin.settings.token).onChange(async (value) => { this.plugin.settings.token = value.trim(); await this.plugin.saveSettings(); }); });
+    containerEl.createEl("p", { text: "插件不会监听文件修改。需要同步时执行“同步最新内容”；需要通知策划阶段性变化时执行“发布新版本”。" });
+  }
+}
+module.exports = ZhouyouProducerSyncPlugin;
+module.exports.syncContract = { stripManagedFrontmatter };

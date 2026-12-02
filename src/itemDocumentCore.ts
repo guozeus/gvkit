@@ -24,9 +24,18 @@ export function itemDocumentRanges(value: unknown): LineRange[] {
 /** Apply the existing blue background to each rendered block, never to the next item. */
 export function decorateItemDocumentSection(element: HTMLElement, context: MarkdownPostProcessorContext): void {
 	if (!itemDocumentRoot(context.frontmatter)) return;
-	const section = context.getSectionInfo(element);
-	if (section) element.classList.toggle('gvkit-bg-blue', itemDocumentRanges(context.frontmatter[ITEM_DOCUMENT_BLUE])
-		.some(([start, end]) => section.lineStart >= start && section.lineStart <= end && section.lineEnd <= end + 1));
+	const ranges = itemDocumentRanges(context.frontmatter[ITEM_DOCUMENT_BLUE]);
+	// Lists are rendered as one shared <ul>, so decorate their individual blocks
+	// by source range instead of coloring the entire list and its unfinished siblings.
+	const blocks = [element, ...Array.from(element.querySelectorAll<HTMLElement>(
+		'li, p, blockquote, pre, table, h1, h2, h3, h4, h5, h6'
+	))];
+	for (const block of blocks) {
+		const section = context.getSectionInfo(block);
+		if (!section) continue;
+		block.classList.toggle('gvkit-bg-blue', ranges.some(([start, end]) =>
+			section.lineStart >= start && section.lineStart <= end && section.lineEnd <= end + 1));
+	}
 }
 
 export function itemDocumentLink(path: string): string {
@@ -138,8 +147,8 @@ export function rebaseItemNoteLinks(source: string, sourcePath: string, destinat
 	return source;
 }
 
-/** The body is ordinary Markdown. Completion is presentation metadata only,
- * so lists, tables, links, fences and the original note text are never wrapped. */
+/** Render a readable Markdown document. Each item's note is indented as a
+ * blockquote; completion is separate source-range metadata. */
 export function renderItemDocument(root: ArrangeItem, children: (id: string) => readonly ArrangeItem[],
 	gvid: string, link: string, ready: (id: string) => boolean,
 	mapBody: (body: string, item: ArrangeItem) => string = body => body): string {
@@ -147,27 +156,31 @@ export function renderItemDocument(root: ArrangeItem, children: (id: string) => 
 	const completed: LineRange[] = [];
 	const seen = new Set<string>();
 	const escapeTitle = (title: string) => title.replace(/\r?\n/g, ' ').replace(/[\\`*_{}\[\]<>#]/g, '\\$&');
-	const visit = (item: ArrangeItem, depth: number, number: string): void => {
+	const visit = (item: ArrangeItem, depth: number): void => {
 		if (seen.has(item.id) || !ready(item.id)) throw Error('事项层级或原件待确认，请待同步后重试');
 		seen.add(item.id);
 		const start = lines.length;
-		lines.push('#'.repeat(Math.min(depth + 1, 6)) + ' ' + (depth >= 5 ? number + ' ' : '') + escapeTitle(item.title), '');
-		// The automatically inserted navigation link is not part of the design.
+		if (depth === 0) lines.push('###### ' + escapeTitle(item.title), '');
+		else lines.push('  '.repeat(depth - 1) + '- ' + escapeTitle(item.title), '');
+		// Keep every note as an indented, normal Markdown block under its item.
+		// Prefixing each source line preserves paragraphs, lists, tables and fences.
 		const body = (item.id === root.id ? item.body.split(/\r?\n/).filter(line => line !== link).join('\n').replace(/\n+$/, '') : item.body)
 			.replace(/\r\n/g, '\n');
-		if (body) lines.push(...mapBody(body, item).split('\n'), '');
+		if (body) {
+			const indent = '  '.repeat(depth);
+			lines.push(...mapBody(body, item).split('\n').map(line => indent + (line ? '> ' + line : '>')), '');
+		}
 		if (item.completedAt) completed.push([start, lines.length - 1]);
-		children(item.id).filter(isItemDocumentEligible).forEach((child, index) => visit(child, depth + 1, number ? number + '.' + (index + 1) : String(index + 1)));
+		children(item.id).filter(isItemDocumentEligible).forEach(child => visit(child, depth + 1));
 	};
 	if (!isItemDocumentEligible(root)) throw Error('重复事项不能发布到外置信息库');
-	visit(root, 0, '');
+	visit(root, 0);
 	// Fixed five-line header. Ranges are absolute, zero-based source lines;
-	// the generated body is identical before/after completion.
+	// completion changes metadata only, never the document's readable content.
 	const absolute = completed.map(([a, b]) => [a + 5, b + 5]);
 	return ['---', 'gvid: ' + JSON.stringify(gvid), ITEM_DOCUMENT_ROOT + ': ' + JSON.stringify(root.id),
 		ITEM_DOCUMENT_BLUE + ': ' + JSON.stringify(absolute), '---', ...lines].join('\n');
 }
-
 /** Live preview uses exactly the same persisted ranges as reading mode. */
 export function itemDocumentSourceRanges(source: string): LineRange[] {
 	if (!source.startsWith('---\n') && !source.startsWith('---\r\n')) return [];
