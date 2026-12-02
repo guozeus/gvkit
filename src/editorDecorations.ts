@@ -2,12 +2,17 @@ import type { Range, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { parser, GFM } from '@lezer/markdown';
 import { isColorDelimiterStrike } from './formatting';
+import { itemDocumentSourceRanges } from './itemDocumentCore';
 
 const markdown = parser.configure(GFM);
 
 export function buildDecorations(view: EditorView, livePreview = Boolean(view.dom.closest('.is-live-preview'))): DecorationSet {
 	if (!livePreview) return Decoration.none;
 	const source = view.state.doc.toString(), ranges: Range<Decoration>[] = [];
+	for (const [start, end] of itemDocumentSourceRanges(source)) {
+		for (let line = Math.max(1, start + 1); line <= Math.min(view.state.doc.lines, end + 1); line++)
+			ranges.push(Decoration.line({ class: 'gvkit-bg-blue' }).range(view.state.doc.line(line).from));
+	}
 	const code: { from: number; to: number }[] = [];
 	markdown.parse(source).iterate({ enter(node) {
 		if (['InlineCode', 'FencedCode', 'IndentedCode'].includes(node.name)) {

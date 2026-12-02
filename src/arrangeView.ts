@@ -6,6 +6,8 @@ import { ArrangeRewardsView } from './arrangeRewardsView';
 import { REWARD_VALUES, rewardValue } from './arrangeRewards';
 import { ItemView, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type App, type Component, type SliderComponent } from 'obsidian';
 import type { SheetTarget } from './dingtalkSheet';
+import type { ItemDocumentTarget } from './itemDocument';
+import { isItemDocumentEligible } from './itemDocumentCore';
 import type { CollabTarget } from './collabBoard';
 import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
 import { ARRANGE_STATE_PATH, ArrangeConfigError, ArrangeCreateError, ArrangeStore, type ArrangeBatchAction, type ArrangeBatchTarget, type ArrangeBatchResult } from './arrangeStore';
@@ -359,7 +361,7 @@ class DetailPane {
 // Transient tab state survives only the automatic reload of this leaf.
 type ReloadLeaf = WorkspaceLeaf & { gvkitResumeArrange?: (view: ArrangeView) => void | Promise<void> };
 
-export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarget) => void, openSheet?: (target: SheetTarget) => void) {
+export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarget) => void, openSheet?: (target: SheetTarget) => void, openDocument?: (target: ItemDocumentTarget) => void) {
 	const platform = Platform.isIosApp ? 'ios' : Platform.isAndroidApp ? 'android' : Platform.isMobileApp ? 'mobile' : 'desktop';
 	const trace = deviceArrangeTrace(plugin.app.vault.getName(), plugin.manifest.version, platform);
 	trace.record('plugin.initialize');
@@ -373,7 +375,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 			...observed, ...configFingerprint(source),
 		})).catch(error => trace.failure('vault.observe.fail', error, { stage: 'vault_change' }));
 	}));
-	plugin.registerView(ARRANGE_VIEW, leaf => new ArrangeView(leaf, store, openCollab, openSheet));
+	plugin.registerView(ARRANGE_VIEW, leaf => new ArrangeView(leaf, store, openCollab, openSheet, openDocument));
 	const syncChrome = () => document.body.classList.toggle(
 		'gvkit-arrange-active', Platform.isMobileApp && plugin.app.workspace.getActiveViewOfType(ArrangeView) !== null,
 	);
@@ -558,7 +560,7 @@ export class ArrangeView extends ItemView {
 		} catch { new Notice('复制失败，请重试'); }
 	}
 
-	constructor(leaf: WorkspaceLeaf, store: ArrangeStore, private openCollab?: (target: CollabTarget) => void, private openSheet?: (target: SheetTarget) => void) {
+	constructor(leaf: WorkspaceLeaf, store: ArrangeStore, private openCollab?: (target: CollabTarget) => void, private openSheet?: (target: SheetTarget) => void, private openDocument?: (target: ItemDocumentTarget) => void) {
 		super(leaf); this.store = store;
 		// Obsidian handles shortcuts at window capture, before textarea keydown.
 		// A view scope participates in that native path, including popout windows.
@@ -1921,8 +1923,18 @@ export class ArrangeView extends ItemView {
 		if (pane && this.openSheet && (!item.occurrenceOf || item.occurrenceOf === item.id)) {
 			entry('发布到钉钉文档表格', 'table', () => { void this.openItemSheet(pane, item); });
         }
+		if (pane && this.openDocument && isItemDocumentEligible(item)) {
+			entry('发布到外置信息库', 'file-text', () => { void this.openItemDocument(pane, item); });
+		}
         modal.open();
     }
+	private async openItemDocument(pane: DetailPane, item: ArrangeItem): Promise<void> {
+		if (!(await pane.save())) { new Notice('请先保存当前事项再发布。'); return; }
+		const current = () => this.panes().includes(pane) && pane.itemId === item.id && this.leaf.view === this
+			&& this.store.items.some(value => value.id === item.id);
+		if (current()) this.openDocument?.({ root: item.id, current,
+			published: async () => { this.paintLists(); await this.refreshPanes(false); } });
+	}
 	private async openItemSheet(pane: DetailPane, item: ArrangeItem): Promise<void> {
 		if (!(await pane.save())) { new Notice('请先保存当前事项再发布。'); return; }
 		const current = () => this.panes().includes(pane) && pane.itemId === item.id && this.leaf.view === this && this.app.workspace.activeLeaf === this.leaf

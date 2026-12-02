@@ -122,9 +122,9 @@ export class ArrangeStore {
 		} catch { /* never restore an invalid local snapshot */ }
 	}
 
-	async load(trigger = 'direct', presentation = false): Promise<void> {
+	async load(trigger = 'direct', presentation = false, allowRollover = true): Promise<void> {
 		const run = this.trace?.nextRun() ?? 0;
-		const context = { run, stage: 'start', trigger, presentation };
+		const context = { run, stage: 'start', trigger, presentation, allowRollover };
 		this.trace?.record('load.start', { run, trigger });
 		ArrangeStore.pendingOperations++;
 		try {
@@ -136,7 +136,7 @@ export class ArrangeStore {
 		} finally { ArrangeStore.pendingOperations--; }
 	}
 
-	private async loadInner(context: { run: number; stage: string; trigger: string; presentation: boolean }): Promise<void> {
+	private async loadInner(context: { run: number; stage: string; trigger: string; presentation: boolean; allowRollover: boolean }): Promise<void> {
 		let state = defaultArrangeState();
 		this.configIssue = null;
 		this.goalIssue = null;
@@ -389,7 +389,7 @@ export class ArrangeStore {
 		}
 		this.archivedCompletions = archivedCompletions.filter(value => !this.isolatedItems.has(value.path)).map(value => value.completedAt);
 		this.archivedDailyGoalCompletedAt = archivedDailyGoal && !this.isolatedItems.has(archivedDailyGoal.path) ? archivedDailyGoal.completedAt : null;
-		if (!this.configIssue && !this.goalIssue && state.dailyGoal && state.dailyGoal.day < today) {
+		if (context.allowRollover && !this.configIssue && !this.goalIssue && state.dailyGoal && state.dailyGoal.day < today) {
 			context.stage = 'day_rollover';
 			this.trace?.record('day_rollover.start', { run: context.run, trigger: 'dailyGoal_day_changed' });
 			const previous = items.find(item => item.occurrenceOf === state.dailyGoal!.id && item.completedAt && dayKey(new Date(item.completedAt),state.timezone)===state.dailyGoal!.day) ?? items.find(item => item.id === state.dailyGoal!.id);
@@ -409,6 +409,8 @@ export class ArrangeStore {
 	/** Only already-queued local configuration writes, not remote requests or UI idleness. */
 	whenIdle(): Promise<void> { return this.queue.then(() => undefined); }
 	refresh(trigger = 'view_reload'): Promise<void> { return this.serial(trigger, async () => {}, true); }
+	/** Mapping reads the existing projection without rolling over daily goals. */
+	refreshDocument(): Promise<void> { return this.serial('item_document', async () => {}, false, false); }
 	hasConfigConflict(...fields: string[]): boolean { return fields.some(field => this.v2.projection?.pending.has(field)); }
 	private requireConfigFields(...fields: string[]): void {
 		if (this.hasConfigConflict(...fields)) throw Error('相关设置待确认，请先点击“设置待确认”选择保留值');
@@ -496,10 +498,10 @@ export class ArrangeStore {
 			throw Error('子事项顺序尚未生效，请先处理设置待确认');
 	}
 
-	private serial<T>(trigger: string, action: () => Promise<T>, presentation = false): Promise<T> {
+	private serial<T>(trigger: string, action: () => Promise<T>, presentation = false, allowRollover = true): Promise<T> {
 		ArrangeStore.pendingOperations++;
 		const next = this.queue.then(async () => {
-			await this.load('before_' + trigger, presentation);
+			await this.load('before_' + trigger, presentation, allowRollover);
 			if (this.goalIssue && trigger === 'setDailyGoal') throw this.goalIssue;
 			return await action();
 		}).finally(() => { ArrangeStore.pendingOperations--; });
@@ -643,6 +645,20 @@ export class ArrangeStore {
 		const file = item && this.app.vault.getAbstractFileByPath(item.path);
 		if (!(file instanceof TFile)) throw Error('事项已移动或删除，请刷新后重试');
 		return file;
+	}
+	/** Append the document link to the latest ordinary item's note. */
+	appendDocumentLink(id: string, link: string): Promise<void> {
+		return this.serial('appendDocumentLink', async () => {
+			const item = this.items.find(value => value.id === id);
+			if (!item || item.repeat || item.occurrenceOf) throw Error('重复事项不能发布到外置信息库');
+			await this.app.vault.process(this.file(id), source => {
+				const { fields, body } = documentParts(source);
+				if (repeatRule(fields.repeat)) throw Error('重复事项不能发布到外置信息库');
+				if (body.split(/\r?\n/).includes(link)) return source;
+				return markdown(fields, body + (body && !body.endsWith('\n\n') ? (body.endsWith('\n') ? '\n' : '\n\n') : '') + link + '\n');
+			});
+			await this.load();
+		});
 	}
 	private async patch(id: string, changes: Record<string, unknown>, body?: string): Promise<void> {
 		await this.app.vault.process(this.file(id), source => {

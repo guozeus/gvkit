@@ -22,6 +22,8 @@ import { DeviceZhouyouSecret } from './publishSecretSettings';
 import { ZhouyouClient, createZhouyouRequestUrlTransport, validateZhouyouEndpoint } from './zhouyouClient';
 import { CollabBoardPublisher, type CollabTarget } from './collabBoard';
 import { DingTalkSheets } from './dingtalkSheet';
+import { ItemDocuments } from './itemDocument';
+import { decorateItemDocumentSection } from './itemDocumentCore';
 import { validCollabPath } from './collabBoardCore';
 import { registerAutoUpdate, runningVersion } from './autoUpdate';
 import { registerArrange } from './arrangeView';
@@ -200,8 +202,10 @@ export default class GvkitPlugin extends Plugin {
 		registerGvkitIcons();
 		registerSyncStatus(this);
 		let sheets!: DingTalkSheets;
-		const arrange = registerArrange(this, target => this.openCollabBoard(target), target => sheets.open(target));
+		let itemDocuments!: ItemDocuments;
+		const arrange = registerArrange(this, target => this.openCollabBoard(target), target => sheets.open(target), target => itemDocuments.open(target));
 		sheets = new DingTalkSheets(this, arrange.store);
+		itemDocuments = new ItemDocuments(this, arrange.store);
 		registerAutoUpdate(this, () => {
 			arrange.captureForUpdate();
 			(this.app as typeof this.app & { gvkitSettingsDraft?: GvkitSettingsDraft }).gvkitSettingsDraft = this.gvkitSettingsTab?.captureForUpdate() ?? undefined;
@@ -320,6 +324,7 @@ export default class GvkitPlugin extends Plugin {
 			this.readingObserver = null;
 		});
 		this.registerMarkdownPostProcessor((element, context) => {
+			decorateItemDocumentSection(element, context);
 			const observer = this.readingObserver;
 			if (!observer) return;
 			context.addChild(new GvkitReadingRenderChild(element, observer));
