@@ -147,8 +147,8 @@ export function rebaseItemNoteLinks(source: string, sourcePath: string, destinat
 	return source;
 }
 
-/** Render a readable Markdown document. Each item's note is indented as a
- * blockquote; completion is separate source-range metadata. */
+/** Render a readable Markdown document. Each nonempty note line is a
+ * list item under its owner; completion is separate source-range metadata. */
 export function renderItemDocument(root: ArrangeItem, children: (id: string) => readonly ArrangeItem[],
 	gvid: string, link: string, ready: (id: string) => boolean,
 	mapBody: (body: string, item: ArrangeItem) => string = body => body): string {
@@ -162,13 +162,13 @@ export function renderItemDocument(root: ArrangeItem, children: (id: string) => 
 		const start = lines.length;
 		if (depth === 0) lines.push('###### ' + escapeTitle(item.title), '');
 		else lines.push('  '.repeat(depth - 1) + '- ' + escapeTitle(item.title), '');
-		// Keep every note as an indented, normal Markdown block under its item.
-		// Prefixing each source line preserves paragraphs, lists, tables and fences.
+		// Treat each nonempty note line as an item under its owning arrangement.
 		const body = (item.id === root.id ? item.body.split(/\r?\n/).filter(line => line !== link).join('\n').replace(/\n+$/, '') : item.body)
 			.replace(/\r\n/g, '\n');
 		if (body) {
 			const indent = '  '.repeat(depth);
-			lines.push(...mapBody(body, item).split('\n').map(line => indent + (line ? '> ' + line : '>')), '');
+			const notes = mapBody(body, item).split('\n').map(line => line.trim().replace(/^[-+*]\s+/, '')).filter(Boolean);
+			if (notes.length) lines.push(...notes.map(line => indent + '- ' + line), '');
 		}
 		if (item.completedAt) completed.push([start, lines.length - 1]);
 		children(item.id).filter(isItemDocumentEligible).forEach(child => visit(child, depth + 1));
