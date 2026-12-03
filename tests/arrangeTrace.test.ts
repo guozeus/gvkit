@@ -127,6 +127,12 @@ test('isolated Store/View: config save, Vault event, damaged parse, close/reopen
     await vault.createFolder('settings/gvkit/arrange-v2');
     await vault.create('settings/gvkit/arrange-v2/activation.md','# GVKit Arrange v2\n\n```json\n'+JSON.stringify({schema:2,epoch:'trace',state,legacy})+'\n```\n');
     registerArrange(plugin);await open();
+    const mounted:any=view;
+    mounted.store.canInitialize=true;mounted.paintLists();
+    assert.match(view.contentEl.textContent,/自御系统尚未初始化/);
+    assert.ok([...view.contentEl.querySelectorAll('button')].some((button:any)=>button.textContent==='初始化自御系统'));
+    assert.equal(mounted.input.disabled,true);
+    mounted.store.canInitialize=false;mounted.paintLists();
     await view.store.configure({keyboardGap:13});
     let data=await copy();
     assert.ok(data.configTrace.events.some((x:any)=>x.event==='v2.write.readback.ok'));

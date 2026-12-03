@@ -1,6 +1,6 @@
 import { ArrangeV2Store } from './arrangeV2Store';
 import { ArrangeHistory, repairOriginal } from './arrangeRecovery';
-import { clone, validSetting, type OrderIntent } from './arrangeV2';
+import { clone, validSetting, V2_ACTIVATION, V2_ROOT, type OrderIntent } from './arrangeV2';
 import { nextRepeatDate, repeatRule, sameRepeatCadence, validDate, type RepeatRule, type RepeatCompletion } from './arrangeRepeat';
 import { rewardRecord, rewardValue, type RewardRecord } from './arrangeRewards';
 import { App, getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder } from 'obsidian';
@@ -82,6 +82,7 @@ export class ArrangeStore {
 	private queue: Promise<unknown> = Promise.resolve();
 	configIssue: ArrangeConfigError | null = null;
 	goalIssue: ArrangeGoalIssue | null = null;
+	canInitialize = false;
 	private notifiedConfig: string | null = null;
 	readonly v2: ArrangeV2Store;
 	readonly isolatedItems = new Map<string, string>();
@@ -138,6 +139,7 @@ export class ArrangeStore {
 
 	private async loadInner(context: { run: number; stage: string; trigger: string; presentation: boolean; allowRollover: boolean }): Promise<void> {
 		let state = defaultArrangeState();
+		this.canInitialize = false;
 		this.configIssue = null;
 		this.goalIssue = null;
 		const projection = await this.v2.load();
@@ -274,7 +276,9 @@ export class ArrangeStore {
 		const today = dayKey(new Date(), state.timezone);
 		// A refresh that can roll over yesterday's goal still reads business facts live.
 		const cached = context.presentation && (!state.dailyGoal || state.dailyGoal.day >= today);
+		let hasV2SharedRecords = false;
 		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (file.path.startsWith(V2_ROOT + '/')) hasV2SharedRecords = true;
 			if (![TODO, DONE, HISTORY].some(folder => file.path.startsWith(folder + '/'))) continue;
 			const startItems = items.length, startRewards = rewards.length, startArchived = archivedCompletions.length;
 			let raw = '', parsed: Record<string, unknown> | undefined;
@@ -379,6 +383,12 @@ export class ArrangeStore {
 		for (const item of items) if (item.parent) this.parentIds.add(item.parent);
 		this.state = state;
 		this.loadedState = copyState(state);
+		this.canInitialize = !this.v2.hasLocalData && !this.hasLocalLegacyData()
+			&& !this.app.vault.getAbstractFileByPath(ARRANGE_STATE_PATH)
+			&& !this.app.vault.getAbstractFileByPath(V2_ACTIVATION)
+			&& !hasV2SharedRecords && seenIds.size === 0 && items.length === 0
+			&& this.isolatedItems.size === 0 && this.uncertainIds.size === 0
+			&& this.uncertainParents.size === 0 && !this.unknownRelations;
 		if (!this.configIssue && !this.goalIssue) {
 			this.notifiedConfig = null;
 			try { this.storage?.removeItem(this.recoveryKey + ':notice'); } catch { /* optional */ }
@@ -497,9 +507,41 @@ export class ArrangeStore {
 		this.queue = next.catch(() => {});
 		return next;
 	}
+	private hasLocalLegacyData(): boolean {
+		if (!this.storage) return true;
+		try {
+			return this.storage.getItem(this.recoveryKey) !== null
+				|| this.storage.getItem(this.recoveryKey + ':links') !== null;
+		} catch { return true; }
+	}
+	private async ensureFolder(path: string): Promise<void> {
+		const existing = this.app.vault.getAbstractFileByPath(path);
+		if (existing instanceof TFolder) return;
+		if (existing) throw Error(`无法初始化：路径「${path}」已存在但不是文件夹`);
+		const parent = path.slice(0, path.lastIndexOf('/'));
+		if (parent) await this.ensureFolder(parent);
+		try { await this.app.vault.createFolder(path); }
+		catch (error) {
+			if (this.app.vault.getAbstractFileByPath(path) instanceof TFolder) return;
+			throw error;
+		}
+	}
+	initialize(): Promise<void> {
+		return this.serial('initialize', async () => {
+			if (this.v2.projection) return;
+			if (!this.canInitialize) throw Error('检测到已有自御数据或配置，不能重新初始化；请等待同步或恢复现有配置');
+			for (const path of [TODO, DONE, HISTORY, V2_ROOT, `${V2_ROOT}/ops`]) await this.ensureFolder(path);
+			await this.load('initialize_preflight');
+			if (this.v2.projection) return;
+			if (!this.canInitialize) throw Error('检测到已有自御数据或配置，不能重新初始化；请等待同步或恢复现有配置');
+			await this.v2.initialize();
+			await this.load('initialize');
+			if (!this.v2.projection || this.configIssue) throw Error('初始化未完成，原有文件已保留，请刷新后重试');
+		});
+	}
 	private async requireFolder(path: string): Promise<void> {
 		if (!(this.app.vault.getAbstractFileByPath(path) instanceof TFolder))
-			throw Error(`请先确认信息库已有目录「${path}」；插件不会改变一级、二级目录`);
+			throw Error(`自御所需目录「${path}」不存在；首次使用请先初始化自御系统，已有系统请检查同步状态`);
 	}
 	private pins(): string[] { return this.items.filter(item => item.pinned && !item.completedAt).map(item => item.id); }
 	private async saveState(trigger = 'internal', order?: OrderIntent): Promise<void> {
@@ -678,6 +720,7 @@ export class ArrangeStore {
 
 	create(title: string, parent: string | null, date: string | null = null, onParentRestored?: () => void, repeat: RepeatRule | null = null): Promise<string> {
 		return this.serial('create', async () => {
+			if (this.canInitialize) throw Error('请先初始化自御系统');
 			if (!title.trim()) throw Error('请填写事项');
 			const chosenParent = this.items.find(value => value.id === parent);
 			if (chosenParent?.occurrenceOf) parent = chosenParent.occurrenceOf;

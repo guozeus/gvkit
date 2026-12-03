@@ -979,7 +979,7 @@ export class ArrangeView extends ItemView {
 				try {
 					if (['view_open', 'view_enter', 'visibility'].includes(trigger) && this.isDisplayed()) await this.store.enter(trigger);
 					else await this.store.refresh(trigger);
-					if (this.store.configIssue) this.error(this.store.configIssue);
+					if (this.store.configIssue && !this.store.canInitialize) this.error(this.store.configIssue);
 					else if (this.store.goalIssue) this.error(this.store.goalIssue);
 					if (!this.closed) { this.applyComposerSettings(); this.paintLists(); await this.refreshPanes(true); }
 				} catch (error) { this.error(error); }
@@ -1077,13 +1077,14 @@ export class ArrangeView extends ItemView {
 		// Keep the mobile panel's visible height while its bottom follows the composer.
 		this.contentEl.style.setProperty('--gvkit-arrange-composer-growth', `${Math.max(0, height - minimum)}px`);
 		const empty = !this.input.value.trim();
+		const initializing = this.store.canInitialize;
 		this.createButton.hidden = empty;
 		this.createDateButton.hidden = empty;
-		this.createDateButton.disabled = this.busy || Boolean(this.choosingParent) || this.multi.size > 0;
+		this.createDateButton.disabled = initializing || this.busy || Boolean(this.choosingParent) || this.multi.size > 0;
 		this.createDateButton.toggleClass('is-active', Boolean(this.draftDate));
 		this.createDateButton.title = this.draftDate ? `新事项日期：${this.draftDate}${this.draftRepeat ? ` · ${repeatLabel(this.draftRepeat)}` : ''}` : '设置新事项日期';
-		this.input.disabled = Boolean(this.choosingParent) || this.multi.size > 0 && !this.multiPreview;
-		this.createButton.disabled = this.busy || empty || Boolean(this.choosingParent) || this.multi.size > 0;
+		this.input.disabled = initializing || Boolean(this.choosingParent) || this.multi.size > 0 && !this.multiPreview;
+		this.createButton.disabled = initializing || this.busy || empty || Boolean(this.choosingParent) || this.multi.size > 0;
 		this.syncMulti();
 	}
 	private async run(action: () => Promise<unknown>): Promise<boolean> {
@@ -1305,15 +1306,33 @@ export class ArrangeView extends ItemView {
 		this.today = facts.day;
 		this.rewardsView?.paint();
 		this.headline.empty();
+		const initializing = this.store.canInitialize;
+		const statusColor = initializing ? 'red' : facts.color;
 		const statusIcon = this.headline.createSpan({ cls: 'gvkit-arrange-status-icon', attr: { 'aria-hidden': 'true' } });
-		setIcon(statusIcon, facts.color === 'red' ? 'circle-alert' : facts.color === 'gold' ? 'trophy' : 'circle-check');
-		this.headline.createSpan({ text: this.store.configIssue ? '配置等待同步' : this.store.isolatedItems.size ? '部分事项待确认' : `今天达成 ${facts.x}/${facts.y}${this.store.isolatedItems.size ? ' · 部分事项待确认' : this.store.goalIssue ? ' · 目标待确认' : this.store.v2.pending ? ' · 已保存在本机' : ''}` });
-		this.headline.setAttribute('aria-label', this.store.configIssue ? '配置等待同步，普通事项可继续使用' : this.store.goalIssue ? '昨日目标返回状态待确认，普通事项可正常保存' : `今天达成 ${facts.x}/${facts.y}，今天必做剩余 ${facts.remaining} 项。点击切换今日必做与完成事项`);
-		this.headline.dataset.color = facts.color;
+		setIcon(statusIcon, statusColor === 'red' ? 'circle-alert' : statusColor === 'gold' ? 'trophy' : 'circle-check');
+		this.headline.createSpan({ text: initializing ? '尚未初始化' : this.store.configIssue ? '配置等待同步' : this.store.isolatedItems.size ? '部分事项待确认' : `今天达成 ${facts.x}/${facts.y}${this.store.isolatedItems.size ? ' · 部分事项待确认' : this.store.goalIssue ? ' · 目标待确认' : this.store.v2.pending ? ' · 已保存在本机' : ''}` });
+		this.headline.setAttribute('aria-label', initializing ? '自御系统尚未初始化' : this.store.configIssue ? '配置等待同步，普通事项可继续使用' : this.store.goalIssue ? '昨日目标返回状态待确认，普通事项可正常保存' : `今天达成 ${facts.x}/${facts.y}，今天必做剩余 ${facts.remaining} 项。点击切换今日必做与完成事项`);
+		this.headline.dataset.color = statusColor;
 		this.headline.setAttribute('aria-pressed', String(this.filter === 'today' && !this.searchOpen && !this.choosingParent));
 		this.headline.disabled = Boolean(this.choosingParent) || Boolean(this.store.configIssue);
-		this.moreButton.disabled = Boolean(this.choosingParent);
-		this.hierarchyButton.disabled = Boolean(this.choosingParent);
+		this.moreButton.disabled = Boolean(this.choosingParent) || initializing;
+		this.hierarchyButton.disabled = Boolean(this.choosingParent) || initializing;
+		this.searchButton.disabled = initializing;
+		if (initializing) {
+			this.searchBar.hidden = true;
+			this.dateBar.hidden = true;
+			this.parentBar.hidden = true;
+			this.detail.hidden = true;
+			this.list.empty();
+			const empty = this.list.createDiv('gvkit-arrange-empty');
+			empty.createDiv({ text: '自御系统尚未初始化' });
+			empty.createDiv({ text: '仅在全新 Vault 的一台设备上初始化；其他设备等 Obsidian Sync 完成后再使用。已有自御数据请勿重新初始化。' });
+			const button = empty.createEl('button', { cls: 'mod-cta', text: '初始化自御系统', attr: { type: 'button' } });
+			button.onclick = () => { void this.initialize(); };
+			this.list.scrollTop = 0;
+			this.updateComposer();
+			return;
+		}
 		const hierarchyLabel = `事项筛选：${{ all: '全部', roots: '无上级', leaves: '无下级' }[this.hierarchyFilter]}`;
 		this.hierarchyButton.setAttribute('aria-label', hierarchyLabel);
 		this.hierarchyButton.title = hierarchyLabel;
@@ -2268,6 +2287,11 @@ export class ArrangeView extends ItemView {
 			this.input.value = draft.text; this.draftDate = draft.date; this.draftRepeat = draft.repeat;
 			this.updateComposer();
 		} catch { this.showCreateTip('本机草稿暂未恢复，请重新打开安排', true); }
+	}
+	private async initialize(): Promise<void> {
+		if (this.busy) return;
+		const initialized = await this.run(() => this.store.initialize());
+		if (initialized) new Notice('自御系统初始化完成，可以开始记录事项');
 	}
 	private async create(): Promise<void> {
 		if (this.choosingParent || this.busy || this.multi.size) return;

@@ -69,6 +69,49 @@ test('v2 production Store paths with isolated Markdown and durable device storag
  } finally {await m.close();delete (globalThis as any).window;}
 });
 
+test('new Vault initializes once and supports the normal item lifecycle',async()=>{
+ const m=await bundle();
+ try{
+  const x=fixture(m,{},false,{folders:false,legacy:false}),s=x.store();
+  await s.load();assert.equal(s.canInitialize,true);assert.ok(s.configIssue);
+  await s.initialize();
+  assert.equal(s.configIssue,null);assert.equal(s.canInitialize,false);
+  for(const folder of ['安排','安排/待执行','安排/已完成','安排/历史','settings','settings/gvkit','settings/gvkit/arrange-v2','settings/gvkit/arrange-v2/ops'])
+   assert.ok(x.entries.get(folder) instanceof m.TFolder,folder);
+  const raw=x.data.get(m.V2_ACTIVATION);assert.ok(raw);
+  const base=m.activation(m.decodeV2(raw));
+  assert.equal(base.legacy,'');assert.deepEqual(base.state,m.defaultArrangeState());
+  const id=await s.create('新事项',null);assert.ok(s.items.some((item:any)=>item.id===id));
+  await s.complete(id,true);assert.ok(s.items.find((item:any)=>item.id===id)?.completedAt);
+  await s.archive(id);assert.ok([...x.data.keys()].some(path=>path.startsWith('安排/历史/')));
+  const restarted=x.store();await restarted.load();
+  assert.equal(restarted.configIssue,null);assert.equal(restarted.canInitialize,false);
+  assert.equal(x.data.get(m.V2_ACTIVATION),raw);
+ }finally{await m.close();delete (globalThis as any).window;}
+});
+
+test('missing activation with existing GVKit data never offers initialization',async()=>{
+ const m=await bundle();
+ try{
+  const legacy=fixture(m,{},false),legacyStore=legacy.store();await legacyStore.load();
+  assert.equal(legacyStore.canInitialize,false);
+  const item=fixture(m,{},false,{folders:false,legacy:false});item.item('existing');
+  const itemStore=item.store();await itemStore.load();assert.equal(itemStore.canInitialize,false);
+  await assert.rejects(itemStore.initialize(),/已有自御数据或配置/);
+  assert.equal(item.entries.has(m.V2_ACTIVATION),false);
+  const local=fixture(m,{},false,{folders:false,legacy:false});
+  local.storage.setItem('gvkit:arrange:v2:fixture:op:pending','broken');
+  const localStore=local.store();await localStore.load();assert.equal(localStore.canInitialize,false);
+  await assert.rejects(localStore.initialize(),/已有自御数据或配置/);
+  assert.equal(local.entries.has(m.V2_ACTIVATION),false);
+  const partial=fixture(m,{},false,{folders:false,legacy:false});
+  partial.put(m.V2_ROOT+'/ops/partial.md','# partial');
+  const partialStore=partial.store();await partialStore.load();assert.equal(partialStore.canInitialize,false);
+  await assert.rejects(partialStore.initialize(),/已有自御数据或配置/);
+  assert.equal(partial.entries.has(m.V2_ACTIVATION),false);
+ }finally{await m.close();delete (globalThis as any).window;}
+});
+
 test('v2 projection convergence and bounded ordering payload',async()=>{
  const m=await bundle();try{
   const base={schema:2,epoch:'e',state:{...m.defaultArrangeState(),order:['a','b','c']},legacy:''};

@@ -22,6 +22,8 @@ export class ArrangeRewardsView {
  private total(period: RewardPeriod, day = this.today()) { return rewardTotal(this.store.rewards, period, day, this.store.state.timezone); }
  levels() { return periods.map(period => rewardProgress(this.total(period), period).level); }
  paint(): void {
+  this.top.hidden = this.store.canInitialize;
+  if (this.store.canInitialize) { this.open = false; this.panel.hidden = true; return; }
   this.top.empty();
   this.top.disabled = Boolean(this.store.configIssue) || this.store.isolatedItems.size > 0;
   if (this.store.configIssue || this.store.isolatedItems.size) {

@@ -1,4 +1,5 @@
 import { App, TFile } from 'obsidian';
+import { defaultArrangeState } from './arrangeCore';
 import { createGvid } from './fileIdCore';
 import { ArrangeHistory, repairOriginal, uniqueOriginal } from './arrangeRecovery';
 import type { ArrangeTrace } from './arrangeTrace';
@@ -39,6 +40,41 @@ export class ArrangeV2Store {
       }
     } catch { /* unavailable local storage does not prevent reading shared originals */ }
     this.rebuild();
+  }
+  get hasLocalData(): boolean {
+    if (!this.storage) return true;
+    if (this.base || this.baseRaw || this.records.size || this.outbox.size) return true;
+    try {
+      for (let i = 0; i < this.storage.length; i++) if (this.storage.key(i)?.startsWith(this.key)) return true;
+    } catch { return true; }
+    return false;
+  }
+  async initialize(): Promise<void> {
+    if (this.hasLocalData) throw Error('本机已有自御配置记录，不能重新初始化');
+    const existing = this.app.vault.getAbstractFileByPath(V2_ACTIVATION);
+    if (existing) {
+      if (existing instanceof TFile) {
+        await this.load();
+        if (this.projection) return;
+      }
+      throw Error('检测到已有自御激活文件，但尚未同步完整或无法读取；请等待同步后刷新，原文件未覆盖');
+    }
+    const value = activation({ schema: 2, epoch: createGvid(), state: defaultArrangeState(), legacy: '' });
+    const raw = encodeV2(value);
+    try { await this.app.vault.create(V2_ACTIVATION, raw); }
+    catch (error) {
+      const current = this.app.vault.getAbstractFileByPath(V2_ACTIVATION);
+      if (current instanceof TFile) {
+        await this.load();
+        if (this.projection) return;
+        throw Error('检测到其他设备或同步已创建激活文件，但尚未同步完整或无法读取；请等待同步后刷新，原文件未覆盖');
+      }
+      throw error;
+    }
+    const created = this.app.vault.getAbstractFileByPath(V2_ACTIVATION);
+    if (!(created instanceof TFile) || await this.app.vault.read(created) !== raw)
+      throw Error('初始化配置文件读回不一致，原文件已保留');
+    this.trace?.record('v2.activation.initialize', { epoch: value.epoch });
   }
   invalidate(path: string): void { this.signatures.delete(path); }
   private remember(key: string, raw: string, required = false): void {

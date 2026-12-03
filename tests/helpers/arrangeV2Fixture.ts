@@ -30,17 +30,17 @@ export const parseYaml=parse;export const stringifyYaml=stringify;`;
   const module=(await import(pathToFileURL(join(dir,'bundle.cjs')).href)).default;
   return { ...module, close:()=>rm(dir,{recursive:true,force:true}) };
 }
-export function fixture(m:any, overrides:any={}, seed=true) {
+export function fixture(m:any, overrides:any={}, seed=true, options:{folders?:boolean;legacy?:boolean}={}) {
   const entries=new Map<string,any>(),data=new Map<string,string>();
   let revision=0; const writes:string[]=[];
   const storage=new MemoryStorage();
-  for(const p of ['安排/待执行','安排/已完成','安排/历史','settings/gvkit','settings/gvkit/arrange-v2'])entries.set(p,new m.TFolder());
+  if(options.folders!==false) for(const p of ['安排/待执行','安排/已完成','安排/历史','settings/gvkit','settings/gvkit/arrange-v2'])entries.set(p,new m.TFolder());
   const put=(path:string,source:string)=>{const file=entries.get(path)??new m.TFile(path);file.stat={mtime:++revision,size:source.length};entries.set(path,file);data.set(path,source);return file;};
   const state={...m.defaultArrangeState(),specialReminderDay:'2026-11-23',rewardsEnabledAt:'2026-11-01T00:00:00Z',...overrides};
-  const legacy=md({gvkit_arrange_state:1,...state});put('settings/gvkit/arrange.md',legacy);
+  const legacy=md({gvkit_arrange_state:1,...state});if(options.legacy!==false)put('settings/gvkit/arrange.md',legacy);
   if(seed)put(m.V2_ACTIVATION,m.encodeV2({schema:2,epoch:'fixture-epoch',state,legacy}));
   const vault:any={getName:()=> 'fixture',getMarkdownFiles:()=>[...entries.values()].filter(f=>f instanceof m.TFile),getAbstractFileByPath:(p:string)=>entries.get(p)??null,
-    read:async(f:any)=>data.get(f.path)!,createFolder:async(p:string)=>{entries.set(p,new m.TFolder());},
+    read:async(f:any)=>data.get(f.path)!,createFolder:async(p:string)=>{const current=entries.get(p);if(current instanceof m.TFolder)return current;if(current)throw Error('exists');const folder=new m.TFolder();entries.set(p,folder);return folder;},
     create:async(p:string,s:string)=>{if(entries.has(p))throw Error('exists');writes.push(p);return put(p,s);},
     process:async(f:any,fn:any)=>{const next=fn(data.get(f.path));writes.push(f.path);put(f.path,next);return next;}};
   const app={vault,fileManager:{renameFile:async(f:any,p:string)=>{if(entries.has(p))throw Error('exists');const source=data.get(f.path)!;entries.delete(f.path);data.delete(f.path);f.path=p;entries.set(p,f);put(p,source);}}};
