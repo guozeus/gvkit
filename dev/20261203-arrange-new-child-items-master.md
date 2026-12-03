@@ -67,7 +67,7 @@
 ### 第一批正式提交与发布结果
 
 - 项目级提交：`62a8eaccbdd928026c6726fdc64a7f31a6541684`（`Persist unsubmitted arrange drafts`），父提交精确为接任基线 `529c177ded940e7825c4d2aa155a52290debee26`。提交纳入当时项目全部应版本化修改：业务源码、版本文件、本单项聚焦测试及本主控记录；构建产物未纳入 Git。
-- 远端在推送前再次核对为 public，`master` 精确等于父提交；保留原防误推 pushurl，使用已核实的 `guozeus` GitHub CLI 登录态与准确公开仓库 ref 快进推送。正式 tag `0.7.33` 与远端 `master` 均指向上述完整提交，未推其它引用、未强推、未接入旧 0.5.0 历史。
+- 远端在推送前再次核对为 public，`master` 精确等于父提交；保留原防误推 pushurl，使用已核实的 `guozeus` GitHub CLI 登录态与准确公开仓库 ref 快进推送。Release 创建与三资产验收时，正式 tag `0.7.33` 与远端 `master` 均指向上述完整提交；随后本发布结果记录沿同一主线另行提交并推进 `master`，tag 仍固定指向正式功能提交。全程未推其它引用、未强推、未接入旧 0.5.0 历史。
 - 正式 GitHub Release：`0.7.33`，ID `467254754`，`draft=false`、`prerelease=false`，target commit 精确为 `62a8eaccbdd928026c6726fdc64a7f31a6541684`，链接 <https://github.com/guozeus/gvkit/releases/tag/0.7.33>；匿名 latest API 读回仓库仍为 public，三 assets 名称精确为 `main.js`、`manifest.json`、`styles.css`。
 - 三资产匿名下载均 HTTP 200 且与本次生产构建逐字节一致：`main.js` 595964 字节 / `48acf7df49f2cdbd2658a0d8567a6757587c9e04181c5470703325c08b294d2c`；`manifest.json` 277 字节 / `804a3c5abacbc4a25ab359e5a1ac997a9b0ee1e920d702f378d6eeea5181b1ea`；`styles.css` 52223 字节 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`。
 - 已验证等级：`static`（代码/影响路径核对、TypeScript、diff）、聚焦 `production_bytes_mock_api` 等价的插件数据持久化单测、正式生产构建、`production_readonly` 公开 Release/API/三资产匿名读回。未验证：未运行全套测试、大规模回归、浏览器 QA；未在真实 Obsidian 桌面/手机上执行退出重开、BRAT 更新中的草稿恢复。制作人需通过 BRAT 更新到 `0.7.33` 后在真实桌面与手机体验；提交发布不等于该真机验收。
