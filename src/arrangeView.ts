@@ -192,6 +192,9 @@ class DetailPane {
 		this.host.pull(this);
 		this.refresh(item);
 	}
+	revealLatestChild(): void {
+		if (this.children.lastElementChild) this.scroll.scrollTop = this.scroll.scrollHeight;
+	}
 
 	private createBody(item: ArrangeItem): ArrangeBodyEditor {
 		return new ArrangeBodyEditor(this.preview, item.body, this.host.store.state.bodyPlaceholder, this.host.app, item.path, this.host.component, () => {
@@ -2054,6 +2057,7 @@ export class ArrangeView extends ItemView {
 		return true;
 	}
 	private async refreshPanes(preflight: boolean): Promise<boolean> {
+		const opened: DetailPane[] = [];
 		let current = this.selected ? this.store.items.find(item => item.id === this.selected) : undefined;
 		const currentId = current?.id ?? null;
 		const parentId = this.expectedParentId(currentId);
@@ -2066,17 +2070,18 @@ export class ArrangeView extends ItemView {
 		const parent = parentId ? this.store.items.find(item => item.id === parentId) : undefined;
 		const host = this.paneHost();
 		if (parent) {
-			if (!this.parentPane) this.parentPane = new DetailPane(this.detail, this.detailSplitter, parent, 'parent', host);
+			if (!this.parentPane) { this.parentPane = new DetailPane(this.detail, this.detailSplitter, parent, 'parent', host); opened.push(this.parentPane); }
 			else this.parentPane.refresh(parent);
 		}
 		if (current) {
-			if (!this.currentPane) this.currentPane = new DetailPane(this.detail, null, current, 'current', host);
+			if (!this.currentPane) { this.currentPane = new DetailPane(this.detail, null, current, 'current', host); opened.push(this.currentPane); }
 			else this.currentPane.refresh(current);
 		}
 		this.detail.toggleClass('has-parent-pane', Boolean(this.parentPane));
 		this.detail.hidden = Boolean(this.choosingParent) || !this.currentPane;
 		this.detail.toggleClass('is-full', this.full);
 		this.applyDetailPaneRatio();
+		if (!this.detail.hidden) for (const pane of opened) pane.revealLatestChild();
 		return true;
 	}
 	private async setPaneReward(pane: DetailPane, item: ArrangeItem, points: number): Promise<void> {

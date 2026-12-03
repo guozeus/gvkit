@@ -49,9 +49,9 @@
 
 | 批次 | 责任 | 正式身份 | 状态 | 结果处置 |
 | --- | --- | --- | --- | --- |
-| 主控 | 意图、排队、监督、回收、Vault/最终收口 | target `ct_f5d8096ac25531475424b991f5e5a44b`; thread `01a23a1a-4fe8-71e3-b8d2-fabcd8d9c6ff` | 进行中 | 已完成接任核对；准备派发第一批 |
+| 主控 | 意图、排队、监督、回收、Vault/最终收口 | target `ct_f5d8096ac25531475424b991f5e5a44b`; thread `01a23a1a-4fe8-71e3-b8d2-fabcd8d9c6ff` | 进行中 | 第一批已发布并按路由回写；准备派发第二批 |
 | 第一批 | 唯一制作与发布 | target `ct_5313f18cdbceac97d9df0ec2f08f5af5`; session `codex-20261203-121712`; thread `01a23a1e-eff5-77f3-9555-e88fd889ae7e`; profile `gpt-5.6-sol-high` | 已制作、提交、正式发布并匿名验收 | `0.7.33` / `62a8eac` / Release `467254754`；待主控按下方边界回写第一批事项，第一批收口前不启动第二批 |
-| 第二批 | 唯一制作与发布 | 待创建 | 排队中 | 第一批发布及事项回写后启动 |
+| 第二批 | 唯一制作与发布 | target `ct_cb24fb24a04ffd0b495c1f77fea1df5e`; session `codex-20261203-123134`; thread `01a23a2c-191e-76a1-ada4-f7d88e997b02` | 进行中 | 首次任务 `GVKIT_DETAIL_LATEST_CHILD_BATCH2_20261203` 已读；唯一制作者已绑定既有 work，开始核对详情滚动源码 |
 
 ### 第一批执行进展
 
@@ -72,6 +72,38 @@
 - 三资产匿名下载均 HTTP 200 且与本次生产构建逐字节一致：`main.js` 595964 字节 / `48acf7df49f2cdbd2658a0d8567a6757587c9e04181c5470703325c08b294d2c`；`manifest.json` 277 字节 / `804a3c5abacbc4a25ab359e5a1ac997a9b0ee1e920d702f378d6eeea5181b1ea`；`styles.css` 52223 字节 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`。
 - 已验证等级：`static`（代码/影响路径核对、TypeScript、diff）、聚焦 `production_bytes_mock_api` 等价的插件数据持久化单测、正式生产构建、`production_readonly` 公开 Release/API/三资产匿名读回。未验证：未运行全套测试、大规模回归、浏览器 QA；未在真实 Obsidian 桌面/手机上执行退出重开、BRAT 更新中的草稿恢复。制作人需通过 BRAT 更新到 `0.7.33` 后在真实桌面与手机体验；提交发布不等于该真机验收。
 - 第一批业务、提交、发布与公开资产核验均已完成。本会话不改 Vault 事项、不标 `development_completed`、不碰第二批；主控下一步应先按 `arrange.ai_execution_handoff` 路由读回本文，仅回写第一批事项 `01a2397c-51b7-77e7-be6c-46505e902c03` 的简短交付说明、本文路径与 `development_completed:true`，不改 `completed_at`、父项、兄弟项，再按既定串行约束决定第二批启动。
+
+### 第一批 Vault 收口
+
+- 主控已按 source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704` 的正式 `arrange.ai_execution_handoff` 路由执行，并读回本记录。
+- 第一批准确事项 `01a2397c-51b7-77e7-be6c-46505e902c03` 已写入简短交付说明、本文项目相对路径及 `development_completed: true`；读回 SHA-256 `e8ac0c362d5e5a53cfcf22e67d440b8f28b4db1839607722990e44d8e204338d`，`completed_at` 仍为空。
+- 父事项读回 SHA 未变 `4079322dc30e243dc42fa65d54a92e461191725ee992dfe290628b2d9720dcc3`；第二批事项读回 SHA 未变 `22d48513d7a05f173bab87f10f74cc3688032f9587f065c507a137ad2e22b5d8`，未被提前标记或改写。
+
+## 第二批｜唯一制作会话任务
+
+### 权威意图
+
+保持当前子事项既有创建顺序不变。只在打开事项详情时，让实际详情组件中的子事项列表首次呈现自动定位到最新创建的子事项（通常为列表末尾）。不得改变排序规则，不得破坏用户打开后手工滚动、两个详情 pane 的独立滚动/恢复及桌面和手机现有体验；必须依据实际详情组件判断唯一应覆盖的子列表，不凭猜测修改多个无关列表。
+
+### 制作者必须完成
+
+- 实读 `/root/AGENTS.md`、`/root/gvkit/AGENTS.md`、本记录、`dev/20261130-arrange-child-order-followup.md` 中已交付的创建顺序语义，以及当前详情组件和滚动/恢复代码；不得重复改造创建排序。
+- 实读 `/root/.codex/skills/ue-design-principles/references/UE设计最高置顶原则与逐项优化验收.md`；本次没有新增界面元素或文字的需要，只调整首次打开的定位并保护后续可控性。
+- 修改前查清首次打开、同一 pane 刷新/回到详情、用户手工滚动、双 pane 独立恢复与手机单 pane 的实际调用；只改首次定位所需的现有滚动容器，不引入定时器、通用滚动系统或无关机制。
+- 负责第二批业务源码、必要直接代码检查、TypeScript 检查、生产构建、版本升级、项目整体提交、正式 GitHub Release、三资产匿名逐字节读回，并持续把身份、进展、结果与未验项写回本记录。不得运行测试套件、大规模回归或额外浏览器 QA；不得改 Vault 事项状态，Vault 由主控收口。
+- 不创建 branch/worktree/候选状态；不修改 Codex 本体、官方安装、全局配置或基础环境；同一业务文件由本会话独占写入。
+- 本记录前文两段“制作人特别提醒”与“单主线短契约”原样适用于第二批，首次任务必须完整实读。交付需包含完整成果、关键依据/聚焦验证、提交/tag/Release/资产核验、未验证项与必要下一步；制作人桌面/手机真机体验明确保留为未验。
+
+### 第二批执行进展
+
+- 2026-12-03 12:31 起：唯一制作者已完整实读本记录、两段制作人特别提醒、单主线短契约、两级 `AGENTS.md`、现行 UE 原则、运行工程原则和 `dev/20261130-arrange-child-order-followup.md` 的已交付排序语义；开发日志绑定既有 `work_6c3907be4d1443af9d5b2d02b99ae667`。
+- 接任基线：`master` / `origin/master` 同为 `411e034`，正式版本 `0.7.33`。工作树只有主控在派发第二批前写入的本记录变化；当前制作者在最新字节上续写，不覆盖第一批/Vault 收口记录。范围冻结为详情首次定位，不改 `ArrangeStore.directChildren()`、`childOrders` 或任何创建排序语义，不新增界面元素、文字、定时器或通用滚动系统。
+- 短行动清单已建立：先查清首次打开/刷新/回到详情/手工滚动/双 pane 与手机单 pane 实际调用；再实施唯一必要改点；随后完成直接检查、TypeScript、生产构建、版本升级、项目整体提交、正式 Release 和匿名资产读回。制作人桌面/手机真机体验保留为未验。
+- 实际调用核清：唯一目标是 `DetailPane.children`，其真实滚动容器是同一 pane 的 `DetailPane.scroll`；主列表及其它列表不属于本轮。current/parent 两个 pane 都由同一组件独立实例化、各自保存外层 `scrollTop`；例行 reload 复用原 pane，更新切换和选择上级流程会按 role 分别 capture/restore。最小实现只记录本轮新建的 pane，待详情从 `hidden` 变为可布局并应用双 pane 高度后，对其中确有子项的实例将既有滚动容器定位到底部；`refresh()` 不重复定位，因此用户后续手工滚动、同 pane 刷新及两个 pane 的独立恢复路径保持原样。未修改 Store、`childOrders`、排序比较器、创建流程、CSS 或任何提示文字。
+- 业务源码已完成，版本升级为 `0.7.34`。UE 取舍保持零新增界面/文字：初见轻用户直接看到最新子事项，随后仍可正常手工滚动；无子事项时不改变原详情起始位置。`npx tsc --noEmit --skipLibCheck`、`git diff --check` 与 `npm run build` 均通过；未运行测试套件、大规模回归或浏览器 QA，符合本批边界。执行回写路由 `arrange.ai_execution_handoff` 已按 source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704` 读回，后续发布与记录沿同一路由约束继续。
+- 必要验证通过：`git diff --check`、`npx tsc --noEmit --skipLibCheck` 与 `npm run build`（TypeScript + production esbuild）均成功；直接差异核对确认业务变化仅在 `DetailPane` 首次实例化后的可见布局点，`ArrangeStore.directChildren()`、排序状态与 CSS 均无改动。未运行测试套件、大规模回归或浏览器 QA，符合本批边界。
+- `0.7.34` 本地发布资产：`main.js` 596182 字节 / SHA-256 `58ebc3dd4d64b9576cb5fb967f7bd4ff578c9980eb1eac8bfb83c9776095120d`；`manifest.json` 277 字节 / `c4f62477a902b2202aee6c627c756f8349352b191bafa791ce018383cc27451e`；`styles.css` 52223 字节 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`。
+- 公开准入核对：共享路由 `github.release.publish` 为 `not_found`，source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704`，因此沿项目既有 GitHub CLI/准确 ref 路径继续；专用 GH 配置已读回为 `guozeus`，仓库仍为 public，远端 `master` 与本地基线同为 `411e034`。源码、测试、README 与三生产资产固定凭据标记扫描未发现真实私钥/GitHub token；命中仅为既有运行时 Bearer 拼接和测试假值。生产完整地址仍只有既有已准入的 GitHub、Grealm 公共协作地址和钉钉文档地址，本轮差异未新增 URL、凭据或同步配置。
 
 ## Vault 回写边界
 
