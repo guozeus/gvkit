@@ -51,7 +51,7 @@
 | --- | --- | --- | --- | --- |
 | 主控 | 意图、排队、监督、回收、Vault/最终收口 | target `ct_f5d8096ac25531475424b991f5e5a44b`; thread `01a23a1a-4fe8-71e3-b8d2-fabcd8d9c6ff` | 进行中 | 第一批已发布并按路由回写；准备派发第二批 |
 | 第一批 | 唯一制作与发布 | target `ct_5313f18cdbceac97d9df0ec2f08f5af5`; session `codex-20261203-121712`; thread `01a23a1e-eff5-77f3-9555-e88fd889ae7e`; profile `gpt-5.6-sol-high` | 已制作、提交、正式发布并匿名验收 | `0.7.33` / `62a8eac` / Release `467254754`；待主控按下方边界回写第一批事项，第一批收口前不启动第二批 |
-| 第二批 | 唯一制作与发布 | target `ct_cb24fb24a04ffd0b495c1f77fea1df5e`; session `codex-20261203-123134`; thread `01a23a2c-191e-76a1-ada4-f7d88e997b02` | 进行中 | 首次任务 `GVKIT_DETAIL_LATEST_CHILD_BATCH2_20261203` 已读；唯一制作者已绑定既有 work，开始核对详情滚动源码 |
+| 第二批 | 唯一制作与发布 | target `ct_cb24fb24a04ffd0b495c1f77fea1df5e`; session `codex-20261203-123134`; thread `01a23a2c-191e-76a1-ada4-f7d88e997b02` | 已制作、提交、正式发布并匿名验收 | `0.7.34` / `cad4d57` / Release `467261450`；待主控按下方边界回写第二批事项 |
 
 ### 第一批执行进展
 
@@ -104,6 +104,15 @@
 - 必要验证通过：`git diff --check`、`npx tsc --noEmit --skipLibCheck` 与 `npm run build`（TypeScript + production esbuild）均成功；直接差异核对确认业务变化仅在 `DetailPane` 首次实例化后的可见布局点，`ArrangeStore.directChildren()`、排序状态与 CSS 均无改动。未运行测试套件、大规模回归或浏览器 QA，符合本批边界。
 - `0.7.34` 本地发布资产：`main.js` 596182 字节 / SHA-256 `58ebc3dd4d64b9576cb5fb967f7bd4ff578c9980eb1eac8bfb83c9776095120d`；`manifest.json` 277 字节 / `c4f62477a902b2202aee6c627c756f8349352b191bafa791ce018383cc27451e`；`styles.css` 52223 字节 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`。
 - 公开准入核对：共享路由 `github.release.publish` 为 `not_found`，source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704`，因此沿项目既有 GitHub CLI/准确 ref 路径继续；专用 GH 配置已读回为 `guozeus`，仓库仍为 public，远端 `master` 与本地基线同为 `411e034`。源码、测试、README 与三生产资产固定凭据标记扫描未发现真实私钥/GitHub token；命中仅为既有运行时 Bearer 拼接和测试假值。生产完整地址仍只有既有已准入的 GitHub、Grealm 公共协作地址和钉钉文档地址，本轮差异未新增 URL、凭据或同步配置。
+
+### 第二批正式提交与发布结果
+
+- 项目级功能提交：`cad4d578faeef53a9ed96463bbd463367a959658`（`Show newest child when opening details`），父提交精确为 `411e034a66f579db0cf01da454021a178f10feda`。提交纳入当时项目全部应版本化修改：详情首次定位源码、三个版本文件及本主控记录；生产构建产物仍按项目惯例不纳入 Git。
+- 远端写入前确认 public 仓库 `master` 精确等于父提交，`0.7.34` 本地/远端 tag 和 Release 均不存在。保留防误推 pushurl，使用已核实的 `guozeus` 专用 GitHub CLI 配置与准确 HTTPS ref 快进推送，仅新增 `master` 和 `0.7.34` tag；未强推、未推其它引用、未接入旧 0.5.0 历史。
+- 正式 GitHub Release：`0.7.34`，ID `467261450`，`draft=false`、`prerelease=false`，target commit 精确为 `cad4d578faeef53a9ed96463bbd463367a959658`，链接 <https://github.com/guozeus/gvkit/releases/tag/0.7.34>；匿名 latest API 读回 `0.7.34`，assets 名称精确为 `main.js`、`manifest.json`、`styles.css`。
+- 三资产匿名下载均 HTTP 200 且与本次生产构建逐字节一致：`main.js` 596182 字节 / `58ebc3dd4d64b9576cb5fb967f7bd4ff578c9980eb1eac8bfb83c9776095120d`；`manifest.json` 277 字节 / `c4f62477a902b2202aee6c627c756f8349352b191bafa791ce018383cc27451e`；`styles.css` 52223 字节 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`。
+- 已验证等级：`static`（真实调用/容器/影响路径核对、直接差异、TypeScript、diff）、`production_build`、`production_readonly`（公开 Release/API/三资产匿名逐字节读回）。按本批边界未运行测试套件、大规模回归或浏览器 QA；未在真实 Obsidian 桌面/手机验证首次打开、手工滚动、双 pane 恢复与 BRAT 更新体验。制作人需通过 BRAT 更新到 `0.7.34` 后在真实桌面和手机体验；提交发布不等于真机验收。
+- 第二批业务、提交、正式发布和公开资产核验已完成。本会话不改 Vault 事项、不标 `development_completed`、不碰父项其它子项；主控下一步应先按 `arrange.ai_execution_handoff` 路由读回本文，仅回写第二批事项 `01a2397b-6c6b-7179-9c9b-b54577e4587a` 的简短交付说明、本文路径与 `development_completed:true`，不改 `completed_at`、父项或兄弟项，并保留桌面/手机真机体验为未验。
 
 ## Vault 回写边界
 
