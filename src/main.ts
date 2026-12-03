@@ -203,7 +203,12 @@ export default class GvkitPlugin extends Plugin {
 		registerGvkitIcons();
 		let sheets!: DingTalkSheets;
 		let itemDocuments!: ItemDocuments;
-		const arrange = registerArrange(this, target => this.openCollabBoard(target), target => sheets.open(target), target => itemDocuments.open(target));
+		const settings = new PublishSettings({ loadData: () => this.loadData(), saveData: data => this.saveData(data) });
+		this.publishSettings = settings;
+		const arrange = registerArrange(this, target => this.openCollabBoard(target), target => sheets.open(target), target => itemDocuments.open(target), {
+			load: async () => { await settings.load(); return settings.getArrangeDraft(); },
+			save: draft => settings.setArrangeDraft(draft),
+		});
 		registerSyncStatus(this);
 		sheets = new DingTalkSheets(this, arrange.store);
 		itemDocuments = new ItemDocuments(this, arrange.store);
@@ -267,7 +272,6 @@ export default class GvkitPlugin extends Plugin {
             }
 		}));
 		this.safeMoves = new SafeMoveManager(this.app);
-		this.publishSettings = new PublishSettings({ loadData: () => this.loadData(), saveData: data => this.saveData(data) });
 		this.gvkitSettingsTab = new GvkitSettingTab(this.app, this, this.fileIds, this.safeMoves, () => this.publishSettings);
 		this.addSettingTab(this.gvkitSettingsTab);
 		this.addCommand({

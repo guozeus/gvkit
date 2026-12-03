@@ -1,3 +1,5 @@
+import { repeatRule, validDate, type RepeatRule } from './arrangeRepeat';
+
 /** GVKit non-secret preferences. The same queue is reusable for future bindings. */
 export const ZHOUYOU_SYNC_PATH = '/api/producer-documents/obsidian-sync';
 export const DEFAULT_ZHOUYOU_URL = '';
@@ -29,6 +31,7 @@ export interface PublishDataStore {
 }
 
 export interface ReadAloudPreferences { voiceURI: string; rate: number; pitch: number }
+export interface ArrangeComposerDraft { text: string; date: string | null; repeat: RepeatRule | null }
 
 function record(value: unknown): Record<string, unknown> {
 	return value && typeof value === 'object' && !Array.isArray(value) ?
@@ -80,6 +83,22 @@ export class PublishSettings {
 	}
 
 	isLoaded(): boolean { return this.loaded; }
+
+	getArrangeDraft(): ArrangeComposerDraft | null {
+		this.requireLoaded();
+		const value = record(this.data.arrangeComposerDraft);
+		const text = typeof value.text === 'string' ? value.text : '';
+		const date = typeof value.date === 'string' && validDate(value.date) ? value.date : null;
+		const repeat = date ? repeatRule(value.repeat) : null;
+		return text || date || repeat ? { text, date, repeat } : null;
+	}
+
+	setArrangeDraft(value: ArrangeComposerDraft | null): Promise<void> {
+		return this.updateNonSecret(data => {
+			if (!value || (!value.text && !value.date && !value.repeat)) delete data.arrangeComposerDraft;
+			else data.arrangeComposerDraft = JSON.parse(JSON.stringify(value));
+		});
+	}
 
 	getReadAloudPreferences(): ReadAloudPreferences {
 		const value = record(this.data.readAloud);

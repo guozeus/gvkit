@@ -14,6 +14,7 @@ import { configFingerprint, deviceArrangeTrace } from './arrangeTrace';
 import { ArrangeFeedback } from './arrangeFeedback';
 import { ArrangeBodyEditor } from './arrangeBodyEditor';
 import { ArrangeTips, renderArrangeTipsSettings } from './arrangeTips';
+import type { ArrangeComposerDraft } from './publishSettings';
 
 export const ARRANGE_VIEW = 'gvkit-arrange';
 const actions: Record<RowAction, { title: string; icon: string }> = {
@@ -359,8 +360,12 @@ class DetailPane {
 
 // Transient tab state survives only the automatic reload of this leaf.
 type ReloadLeaf = WorkspaceLeaf & { gvkitResumeArrange?: (view: ArrangeView) => void | Promise<void> };
+export interface ArrangeDraftPersistence {
+	load(): Promise<ArrangeComposerDraft | null>;
+	save(draft: ArrangeComposerDraft | null): Promise<void>;
+}
 
-export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarget) => void, openSheet?: (target: SheetTarget) => void, openDocument?: (target: ItemDocumentTarget) => void) {
+export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarget) => void, openSheet?: (target: SheetTarget) => void, openDocument?: (target: ItemDocumentTarget) => void, drafts?: ArrangeDraftPersistence) {
 	const platform = Platform.isIosApp ? 'ios' : Platform.isAndroidApp ? 'android' : Platform.isMobileApp ? 'mobile' : 'desktop';
 	const trace = deviceArrangeTrace(plugin.app.vault.getName(), plugin.manifest.version, platform);
 	trace.record('plugin.initialize');
@@ -374,7 +379,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 			...observed, ...configFingerprint(source),
 		})).catch(error => trace.failure('vault.observe.fail', error, { stage: 'vault_change' }));
 	}));
-	plugin.registerView(ARRANGE_VIEW, leaf => new ArrangeView(leaf, store, openCollab, openSheet, openDocument));
+	plugin.registerView(ARRANGE_VIEW, leaf => new ArrangeView(leaf, store, openCollab, openSheet, openDocument, drafts));
 	const syncChrome = () => document.body.classList.toggle(
 		'gvkit-arrange-active', Platform.isMobileApp && plugin.app.workspace.getActiveViewOfType(ArrangeView) !== null,
 	);
@@ -462,6 +467,7 @@ export class ArrangeView extends ItemView {
 	private createDateButton!: HTMLButtonElement;
 	private draftDate: string | null = null;
 	private draftRepeat: RepeatRule | null = null;
+	private draftSaveTimer: number | null = null;
 	private datePicker: { modal: ArrangeDatePicker; kind: 'composer' | 'item' | 'batch'; id?: string } | null = null;
 	private updateDateRestore: {kind: 'composer' | 'item' | 'batch'; id?: string; state: DatePickerUpdate} | null = null;
 	private repeatNotice: Notice | null = null;
@@ -559,7 +565,7 @@ export class ArrangeView extends ItemView {
 		} catch { new Notice('复制失败，请重试'); }
 	}
 
-	constructor(leaf: WorkspaceLeaf, store: ArrangeStore, private openCollab?: (target: CollabTarget) => void, private openSheet?: (target: SheetTarget) => void, private openDocument?: (target: ItemDocumentTarget) => void) {
+	constructor(leaf: WorkspaceLeaf, store: ArrangeStore, private openCollab?: (target: CollabTarget) => void, private openSheet?: (target: SheetTarget) => void, private openDocument?: (target: ItemDocumentTarget) => void, private drafts?: ArrangeDraftPersistence) {
 		super(leaf); this.store = store;
 		// Obsidian handles shortcuts at window capture, before textarea keydown.
 		// A view scope participates in that native path, including popout windows.
@@ -707,10 +713,10 @@ export class ArrangeView extends ItemView {
 		this.createButton = iconButton(composer, '创建事项', 'arrow-up', () => { void this.create(); });
 		this.createButton.addClass('gvkit-arrange-submit');
 		this.createDateButton = iconButton(composer, '设置新事项日期', 'calendar', event => {
-			this.chooseDate(this.draftDate, async date => { this.draftDate = date; if(this.draftRepeat) this.draftRepeat=date ? {...this.draftRepeat,anchor:date} : null; this.updateComposer(); return true; }, event, {rule:this.draftRepeat,save:async(rule,date)=>{this.draftRepeat=rule;this.draftDate=date;this.updateComposer();return true;}}, {kind:'composer'});
+			this.chooseDate(this.draftDate, async date => { this.draftDate = date; if(this.draftRepeat) this.draftRepeat=date ? {...this.draftRepeat,anchor:date} : null; this.updateComposer(); this.scheduleDraftSave(); return true; }, event, {rule:this.draftRepeat,save:async(rule,date)=>{this.draftRepeat=rule;this.draftDate=date;this.updateComposer();this.scheduleDraftSave();return true;}}, {kind:'composer'});
 		});
 		this.createDateButton.addClass('gvkit-arrange-composer-date');
-		this.registerDomEvent(this.input, 'input', () => this.updateComposer());
+		this.registerDomEvent(this.input, 'input', () => { this.updateComposer(); this.scheduleDraftSave(); });
 		this.updateComposer();
 		this.applyComposerSettings();
 		this.registerDomEvent(root,'focusin',event=>{
@@ -847,6 +853,7 @@ export class ArrangeView extends ItemView {
 			bindViewport();
 		}
 		await this.reload('view_open');
+		await this.restoreDraft();
 		const leaf = this.leaf as ReloadLeaf;
 		if (leaf?.gvkitResumeArrange) {
 			await leaf.gvkitResumeArrange(this);
@@ -866,6 +873,8 @@ export class ArrangeView extends ItemView {
 	}
 	async onClose(): Promise<void> {
 		this.store.trace?.record('view.close');
+		if (this.preservingForUpdate) void this.persistDraft();
+		else await this.persistDraft();
 		if (!this.preservingForUpdate && !(await this.saveAllPanes())) return;
 		this.closed = true;
 		if (this.caretFrame !== null) this.contentEl.ownerDocument.defaultView?.cancelAnimationFrame(this.caretFrame);
@@ -886,6 +895,7 @@ export class ArrangeView extends ItemView {
 	captureForUpdate(): void {
 		if (this.closed) return;
 		this.preservingForUpdate = true;
+		void this.persistDraft();
 		const picker = this.datePicker;
 		const dateUpdate = picker && picker.modal.modalEl.isConnected
 			? { kind: picker.kind, id: picker.id, state: picker.modal.captureForUpdate() } : null;
@@ -933,6 +943,7 @@ export class ArrangeView extends ItemView {
 			view.list.scrollTop = scroll;
 			view.input.value = draft.text; view.draftDate = draft.date; view.draftRepeat = draft.repeat;
 			view.input.setSelectionRange(draft.start, draft.end);
+			view.scheduleDraftSave();
 			view.multi = new Set(multi); view.multiReceipt = multiReceipt; view.multiMessage = multiMessage;
 			view.multiFromChildren = multiFromChildren; view.multiPreview = multiPreview;
 			view.choosingParent = choosingParent;
@@ -2222,22 +2233,55 @@ export class ArrangeView extends ItemView {
 		this.createTip.toggleClass('is-error', error);
 		this.createTipTimer = text && !error ? window.setTimeout(() => { this.createTip.hidden = true; this.createTipTimer = null; }, 6000) : null;
 	}
+	private composerDraft(): ArrangeComposerDraft {
+		return { text: this.input.value, date: this.draftDate,
+			repeat: this.draftRepeat ? JSON.parse(JSON.stringify(this.draftRepeat)) as RepeatRule : null };
+	}
+	private sameDraft(value: ArrangeComposerDraft): boolean {
+		return this.input.value === value.text && this.draftDate === value.date
+			&& JSON.stringify(this.draftRepeat) === JSON.stringify(value.repeat);
+	}
+	private scheduleDraftSave(): void {
+		if (!this.drafts) return;
+		if (this.draftSaveTimer !== null) window.clearTimeout(this.draftSaveTimer);
+		this.draftSaveTimer = window.setTimeout(() => { this.draftSaveTimer = null; void this.persistDraft(); }, 180);
+	}
+	private async persistDraft(value: ArrangeComposerDraft | null = this.composerDraft()): Promise<boolean> {
+		if (this.draftSaveTimer !== null) { window.clearTimeout(this.draftSaveTimer); this.draftSaveTimer = null; }
+		if (!this.drafts) return true;
+		try { await this.drafts.save(value); return true; }
+		catch {
+			if (!this.closed) this.showCreateTip('草稿未能保存到本机，请保持输入并重试', true);
+			return false;
+		}
+	}
+	private async restoreDraft(): Promise<void> {
+		if (!this.drafts) return;
+		try {
+			const draft = await this.drafts.load();
+			if (!draft) return;
+			this.input.value = draft.text; this.draftDate = draft.date; this.draftRepeat = draft.repeat;
+			this.updateComposer();
+		} catch { this.showCreateTip('本机草稿暂未恢复，请重新打开安排', true); }
+	}
 	private async create(): Promise<void> {
 		if (this.choosingParent || this.busy || this.multi.size) return;
 		const draft = this.input.value;
 		if (!draft.trim()) return;
+		const draftSnapshot = this.composerDraft();
 		const parent = this.selected;
 		const parentItem = this.store.items.find(item => item.id === parent);
 		const parentSeries=parentItem?.occurrenceOf ?? parent;
+		if (!(await this.persistDraft(draftSnapshot))) return;
 		if (parentItem?.completedAt && parentSeries !== parent) {
 			if (!(await this.saveAllPanes())) return;
 		} else if (this.currentPane && !(await this.currentPane.save())) return;
 		let id: string | undefined, parentRestored = false;
-		const date = this.draftDate;
+		const date = draftSnapshot.date;
 		this.showCreateTip('');
 		const saved = await this.run(async () => {
 			try {
-				id = await this.store.create(draft, parent, date, () => { parentRestored = true; }, this.draftRepeat);
+				id = await this.store.create(draft, parent, date, () => { parentRestored = true; }, draftSnapshot.repeat);
 				if(parentRestored && parentSeries!==parent) this.selected=parentSeries;
 			}
 			catch (error) {
@@ -2247,7 +2291,13 @@ export class ArrangeView extends ItemView {
 			}
 		});
 		if (saved || id) {
-			if (this.input.value === draft) { this.input.value = ''; this.draftDate = null; this.draftRepeat=null; }
+			if (this.sameDraft(draftSnapshot)) {
+				if (await this.persistDraft(null)) {
+					if (this.sameDraft(draftSnapshot)) { this.input.value = ''; this.draftDate = null; this.draftRepeat=null; }
+					else this.scheduleDraftSave();
+				}
+				else this.showCreateTip('事项已创建，但本机草稿未能清除；请勿重复提交', true);
+			}
 			this.updateComposer();
 			if (id) this.reveal(id);
 		}
