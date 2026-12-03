@@ -65,6 +65,21 @@ test('conflicting fields remain provisional until an explicit observed confirmat
       assert.equal(await s.complete('a',true),true);
       await s.resolveConfigConflict('order',[...s.v2.projection.pending.get('order')]);assert.equal(s.hasConfigConflict('order'),false);
     });
+    await t.test('order conflict does not block creating root or child items',async()=>{
+      const x=fixture(m,{order:['b','p','a'],dailyGoal:null});x.item('a');x.item('p',{pinned:true});x.item('b');
+      write(m,x,op('top-a',{}, {expected:{order:''},order:{kind:'top',ids:['a'],pins:['p']}}));
+      write(m,x,op('move-b',{}, {expected:{order:''},order:{kind:'move',ids:['b'],pins:['p']}}));
+      const s=x.store();await s.load();assert.equal(s.hasConfigConflict('order'),true);
+      const root=await s.create('冲突期间新建根事项',null);
+      assert.ok(x.entries.has(`安排/待执行/${root}.md`));
+      assert.equal(s.items.find((item:any)=>item.id===root)?.title,'冲突期间新建根事项');
+      assert.equal(s.state.order[0],root);assert.equal(s.hasConfigConflict('order'),true);
+      const child=await s.create('冲突期间新建下级','a');
+      assert.ok(x.entries.has(`安排/待执行/${child}.md`));
+      assert.equal(s.items.find((item:any)=>item.id===child)?.parent,'a');
+      assert.equal(s.state.order[0],child);assert.equal(s.hasConfigConflict('order'),true);
+      assert.equal(x.ops().length,2,'creation must not add order operations while confirmation is pending');
+    });
     await t.test('production confirmation dialog names the conflict, chooses 21 and disappears after reload',async()=>{
       const x=fixture(m);write(m,x,op('a',{listFontSize:14}));write(m,x,op('b',{listFontSize:21}));
       const s=x.store();await s.load();const win=new Window(), saved=globalThis.document;globalThis.document=win.document as any;

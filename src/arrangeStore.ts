@@ -699,16 +699,27 @@ export class ArrangeStore {
 			const path = `${TODO}/${id}.md`;
 			try {
 				if (completedParent) await this.changeCompletion(completedParent.id, false, undefined, (before, after) => { parentUndo = {before, after}; });
-				this.state.order = moveInOrder(this.state.order, this.items, id);
-				await this.saveState('create', { kind: 'move', ids: [id], pins: this.pins() });
-				// Commit the child last: preceding failures cannot leave an extra child.
+				// The Markdown item is the durable source of truth. Save it before
+				// the optional global-order update so an order conflict cannot block creation.
 				await this.app.vault.create(path, markdown({ gvid: id, gvkit_arrange: true,
 					title: title.trim(), parent, date, completed_at: null, pinned: false, ...(repeat ? {repeat,repeat_instance:createGvid()} : {}) }, ''));
+				if (!this.configIssue && !this.hasConfigConflict('order')) {
+					this.state.order = moveInOrder(this.state.order, this.items, id);
+					try {
+						await this.saveState('create', { kind: 'move', ids: [id], pins: this.pins() });
+					} catch (error) {
+						if (!this.hasConfigConflict('order')) throw error;
+					}
+				}
+				// When order is awaiting confirmation, load() appends the new ID
+				// through pendingOrder(); the item remains usable on every device.
 				await this.load();
 			} catch (error) {
-				if (!completedParent) throw error;
 				if (this.app.vault.getAbstractFileByPath(path) instanceof TFile)
-					throw new ArrangeCreateError('下级已保存，上级已恢复未完成；刷新失败，请刷新查看，勿重复提交', id);
+					throw new ArrangeCreateError(completedParent
+						? '下级已保存，上级已恢复未完成；刷新查看，勿重复提交'
+						: '事项已保存，但刷新或顺序同步未完成；刷新查看，勿重复提交', id);
+				if (!completedParent) throw error;
 				// Roll back only this undo, never later content or a newer completion.
 				try {
 					if (parentFile && parentUndo) {
@@ -730,7 +741,8 @@ export class ArrangeStore {
 						if (parentFile.path !== completedParent.path) await this.app.fileManager.renameFile(parentFile, completedParent.path);
 					}
 					this.state.order = oldOrder;
-					await this.saveState('create_restore', { kind: 'remove', ids: [id], pins: [] });
+					if (!this.configIssue && !this.hasConfigConflict('order'))
+						await this.saveState('create_restore', { kind: 'remove', ids: [id], pins: [] });
 					await this.load();
 				} catch {
 					throw Error('新增失败，未创建下级；上级状态恢复失败，请刷新检查；输入已保留');
