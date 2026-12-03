@@ -28,6 +28,7 @@ import { validCollabPath } from './collabBoardCore';
 import { registerAutoUpdate, runningVersion } from './autoUpdate';
 import { registerArrange } from './arrangeView';
 import { registerSyncStatus } from './syncStatus';
+import type { ArrangeStore } from './arrangeStore';
 import { registerIndexNavigation } from './indexNavigationView';
 import { DocumentReadAloud, type ReadAloudResume } from './readAloud';
 import { ReadAloudEmbeds } from './readAloudEmbeds';
@@ -200,10 +201,10 @@ export default class GvkitPlugin extends Plugin {
 	onload(): void {
 		this.publishLifecycleActive = true;
 		registerGvkitIcons();
-		registerSyncStatus(this);
 		let sheets!: DingTalkSheets;
 		let itemDocuments!: ItemDocuments;
 		const arrange = registerArrange(this, target => this.openCollabBoard(target), target => sheets.open(target), target => itemDocuments.open(target));
+		registerSyncStatus(this, arrange.store, () => (this.app as typeof this.app & { commands: { executeCommandById(id: string): boolean } }).commands.executeCommandById('gvkit:resolve-arrange-conflicts'));
 		sheets = new DingTalkSheets(this, arrange.store);
 		itemDocuments = new ItemDocuments(this, arrange.store);
 		registerAutoUpdate(this, () => {
@@ -305,7 +306,7 @@ export default class GvkitPlugin extends Plugin {
 		this.registerStyleCommands();
 		this.registerBlockLinkCommands();
 		this.registerEditorExtension(gvkitEditorDecorations(editorLivePreviewField));
-		void this.initializeDocumentActions();
+		void this.initializeDocumentActions(arrange.store);
 
 		// Register reading-view support during plugin load, but keep the callback
 		// cheap: actual gvkit DOM conversion only happens after a rendered section
@@ -421,7 +422,7 @@ export default class GvkitPlugin extends Plugin {
 			legacy, title: file.basename, content, sourceRevision };
 	}
 
-	private async initializeDocumentActions(): Promise<void> {
+	private async initializeDocumentActions(arrangeStore: ArrangeStore): Promise<void> {
 		try {
 			const settings = this.publishSettings;
 			if (!settings) return;
@@ -435,7 +436,7 @@ export default class GvkitPlugin extends Plugin {
 				openSettings: view => {
 					this.quickSettingsModal?.close();
 					const synth = view.containerEl.ownerDocument.defaultView?.speechSynthesis;
-					this.quickSettingsModal = new QuickSettingsModal(this.app, synth, settings);
+					this.quickSettingsModal = new QuickSettingsModal(this.app, synth, settings, arrangeStore);
 					this.quickSettingsModal.open();
 				},
 			});

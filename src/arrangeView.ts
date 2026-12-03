@@ -404,6 +404,11 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 	}
 	const views = () => plugin.app.workspace.getLeavesOfType(ARRANGE_VIEW)
 		.map(leaf => leaf.view).filter((view): view is ArrangeView => view instanceof ArrangeView);
+	plugin.addCommand({ id: 'resolve-arrange-conflicts', name: '处理自御设置待确认', callback: () => {
+		const view = views()[0];
+		if (view) { view.openConfigConflict(); return; }
+		void open().then(() => views()[0]?.openConfigConflict());
+	} });
 	return {
 		store,
 		captureForUpdate: () => views().forEach(view => view.captureForUpdate()),
@@ -2278,8 +2283,12 @@ export class ArrangeView extends ItemView {
 		menu.addItem(item => item.setTitle('复制交互诊断（含配置 Trace）').setIcon('clipboard-list').onClick(() => { this.tips.start(); void this.copyInteractionDiagnostics(); }));
 		menu.showAtMouseEvent(event);
 	}
+	openConfigConflict(): void { this.resolveConfigConflict(); }
 	private resolveConfigConflict(): void {
-		showConfigConflict(this.app, this.store, () => { this.applyComposerSettings(); this.paintLists(); });
+		showConfigConflict(this.app, this.store, () => {
+			this.applyComposerSettings(); this.paintLists();
+			this.app.workspace.containerEl.ownerDocument.dispatchEvent(new Event('gvkit-arrange-conflict-change'));
+		});
 	}
 	private async configureView(changes: Parameters<ArrangeStore['configure']>[0]): Promise<boolean> {
 		if (changes.showParentDetailPane === false && this.store.state.showParentDetailPane

@@ -57,28 +57,62 @@ test('conflicting fields remain provisional until an explicit observed confirmat
       await s.resolveConfigConflict('dailyGoal',[...s.v2.projection.pending.get('dailyGoal')],'goal-b');
       assert.equal(s.hasConfigConflict('dailyGoal'),false);assert.equal(s.state.dailyGoal.returnedId,'b');
     });
-    await t.test('order conflict leaves normal completion usable and explicit keep-current resolves it',async()=>{
+    await t.test('later global order action wins without manual confirmation; completion stays usable',async()=>{
       const x=fixture(m,{order:['a','p','b'],dailyGoal:null});x.item('a');x.item('p',{pinned:true});x.item('b');
       const order=(id:string,target:string)=>op(id,{}, {expected:{order:''},order:{kind:'move',ids:[target],pins:['p']}});
       write(m,x,order('move-a','b'));write(m,x,order('move-b','a'));const s=x.store();await s.load();
-      assert.equal(s.hasConfigConflict('order'),true);assert.equal(s.state.order[1],'p');
+      assert.equal(s.hasConfigConflict('order'),false);assert.equal(s.state.order[1],'p');
+      assert.equal(s.state.order[0],'a','the later move is applied after the earlier move');
       assert.equal(await s.complete('a',true),true);
-      await s.resolveConfigConflict('order',[...s.v2.projection.pending.get('order')]);assert.equal(s.hasConfigConflict('order'),false);
+      assert.equal(s.hasConfigConflict('order'),false);
     });
-    await t.test('order conflict does not block creating root or child items',async()=>{
+    await t.test('global order actions merge automatically and root/child creation remains independent',async()=>{
       const x=fixture(m,{order:['b','p','a'],dailyGoal:null});x.item('a');x.item('p',{pinned:true});x.item('b');
       write(m,x,op('top-a',{}, {expected:{order:''},order:{kind:'top',ids:['a'],pins:['p']}}));
       write(m,x,op('move-b',{}, {expected:{order:''},order:{kind:'move',ids:['b'],pins:['p']}}));
-      const s=x.store();await s.load();assert.equal(s.hasConfigConflict('order'),true);
+      const s=x.store();await s.load();assert.equal(s.hasConfigConflict('order'),false);
       const root=await s.create('冲突期间新建根事项',null);
       assert.ok(x.entries.has(`安排/待执行/${root}.md`));
       assert.equal(s.items.find((item:any)=>item.id===root)?.title,'冲突期间新建根事项');
-      assert.equal(s.state.order[0],root);assert.equal(s.hasConfigConflict('order'),true);
+      assert.equal(s.state.order[0],root);assert.equal(s.hasConfigConflict('order'),false);
       const child=await s.create('冲突期间新建下级','a');
       assert.ok(x.entries.has(`安排/待执行/${child}.md`));
       assert.equal(s.items.find((item:any)=>item.id===child)?.parent,'a');
-      assert.equal(s.state.order[0],child);assert.equal(s.hasConfigConflict('order'),true);
-      assert.equal(x.ops().length,2,'creation must not add order operations while confirmation is pending');
+      assert.equal(s.state.order[0],child);assert.equal(s.hasConfigConflict('order'),false);
+      assert.equal(x.ops().length,4,'each creation may persist its own latest order intent');
+    });
+    await t.test('timezone and reward-setting conflicts do not block item completion',async()=>{
+      const x=fixture(m,{dailyGoal:null});x.item('healthy');
+      write(m,x,op('timezone-a',{timezone:'Asia/Shanghai'}));
+      write(m,x,op('timezone-b',{timezone:'UTC'}));
+      write(m,x,op('rewards-a',{rewardsEnabledAt:null}));
+      write(m,x,op('rewards-b',{rewardsEnabledAt:'2026-12-01T00:00:00Z'}));
+      const s=x.store();await s.load();
+      assert.equal(s.hasConfigConflict('timezone'),true);
+      assert.equal(s.hasConfigConflict('rewardsEnabledAt'),true);
+      assert.equal(await s.complete('healthy',true),true);
+      assert.ok(s.items.find((item:any)=>item.id==='healthy')?.completedAt);
+      assert.equal(s.hasConfigConflict('timezone'),true);
+      assert.equal(s.hasConfigConflict('rewardsEnabledAt'),true);
+    });
+    await t.test('legacy child-order snapshots merge only changed parents without manual confirmation',async()=>{
+      const x=fixture(m,{dailyGoal:null,childOrders:{p1:['a','b'],p2:['c','d']}});
+      write(m,x,op('legacy-a',{childOrders:{p1:['b','a'],p2:['c','d']}},{expected:{childOrders:''}}));
+      write(m,x,op('legacy-b',{childOrders:{p1:['a','b'],p2:['d','c']}},{expected:{childOrders:''}}));
+      const s=x.store();await s.load();
+      assert.equal(s.hasConfigConflict('childOrders'),false);
+      assert.deepEqual(s.state.childOrders,{p1:['b','a'],p2:['d','c']});
+    });
+    await t.test('item content, pinning and creation remain usable when order metadata is unavailable',async()=>{
+      const x=fixture(m,{dailyGoal:null},false);x.item('parent');x.item('child',{parent:'parent'});
+      const s=x.store();await s.load();
+      await s.togglePin('child');
+      assert.equal(s.items.find((item:any)=>item.id==='child')?.pinned,true);
+      assert.equal(await s.complete('child',true),true);
+      assert.ok(s.items.find((item:any)=>item.id==='child')?.completedAt);
+      const created=await s.create('配置待同步时仍可新建','parent');
+      assert.ok(x.entries.has(`安排/待执行/${created}.md`));
+      assert.equal(s.items.find((item:any)=>item.id===created)?.parent,'parent');
     });
     await t.test('production confirmation dialog names the conflict, chooses 21 and disappears after reload',async()=>{
       const x=fixture(m);write(m,x,op('a',{listFontSize:14}));write(m,x,op('b',{listFontSize:21}));

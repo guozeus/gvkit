@@ -122,7 +122,7 @@ export class ArrangeStore {
 		} catch { /* never restore an invalid local snapshot */ }
 	}
 
-	async load(trigger = 'direct', presentation = false, allowRollover = true): Promise<void> {
+	async load(trigger = 'direct', presentation = false, allowRollover = false): Promise<void> {
 		const run = this.trace?.nextRun() ?? 0;
 		const context = { run, stage: 'start', trigger, presentation, allowRollover };
 		this.trace?.record('load.start', { run, trigger });
@@ -379,7 +379,7 @@ export class ArrangeStore {
 		for (const item of items) if (item.parent) this.parentIds.add(item.parent);
 		this.state = state;
 		this.loadedState = copyState(state);
-		if (this.hasConfigConflict('dailyGoal', 'timezone') || (state.dailyGoal && state.dailyGoal.day < today && this.hasConfigConflict('order'))) {
+		if (this.hasConfigConflict('dailyGoal', 'timezone')) {
 			this.goalIssue = new ArrangeGoalIssue('conflict'); this.goalIssue.message = '目标相关设置待确认，请点击“设置待确认”选择保留值';
 		}
 		if (!this.configIssue && !this.goalIssue) {
@@ -416,7 +416,8 @@ export class ArrangeStore {
 		if (this.hasConfigConflict(...fields)) throw Error('相关设置待确认，请先点击“设置待确认”选择保留值');
 	}
 	resolveConfigConflict(field: string, ids: string[], choice?: string): Promise<void> {
-		return this.serial('resolve_config', async () => { await this.v2.resolve(field, ids, choice); await this.load(); });
+		return this.serial('resolve_config', async () => { await this.v2.resolve(field, ids, choice); })
+			.then(() => this.enter('resolve_config'));
 	}
 	facts() { return todayFacts(this.items, this.state, new Date(), this.archivedCompletions); }
 	private childSiblings(parentId: string): ArrangeItem[] {
@@ -490,15 +491,14 @@ export class ArrangeStore {
 		return changed;
 	}
 	private async persistCompatibilityBaselines(items: readonly ArrangeItem[], trigger: string): Promise<void> {
-		const materialized = this.materializeCompatibilityParents(items);
-		if (!materialized.length) return;
-		const expected = Object.fromEntries(materialized.map(parent => [parent, [...this.state.childOrders[parent]!] ]));
-		await this.saveState(trigger);
-		if (Object.entries(expected).some(([parent, slots]) => !sameValue(this.state.childOrders[parent], slots)))
-			throw Error('子事项顺序尚未生效，请先处理设置待确认');
+		if (!this.materializeCompatibilityParents(items).length) return;
+		// This is display-order metadata, not a prerequisite for completing or
+		// editing the item itself. Keep the business action usable if it cannot save.
+		try { await this.saveState(trigger); }
+		catch { this.state = copyState(this.loadedState); }
 	}
 
-	private serial<T>(trigger: string, action: () => Promise<T>, presentation = false, allowRollover = true): Promise<T> {
+	private serial<T>(trigger: string, action: () => Promise<T>, presentation = false, allowRollover = false): Promise<T> {
 		ArrangeStore.pendingOperations++;
 		const next = this.queue.then(async () => {
 			await this.load('before_' + trigger, presentation, allowRollover);
@@ -517,6 +517,13 @@ export class ArrangeStore {
 		const changes: Record<string, unknown> = {};
 		for (const key of Object.keys(this.state) as (keyof ArrangeState)[]) {
 			if (key === 'order' || key === 'achievedDays' || sameValue(this.state[key], this.loadedState[key])) continue;
+			if (key === 'childOrders') {
+				const before = this.loadedState.childOrders ?? {}, after = this.state.childOrders ?? {};
+				for (const parent of new Set([...Object.keys(before), ...Object.keys(after)])) {
+					if (!sameValue(before[parent] ?? null, after[parent] ?? null)) changes['childOrder:' + parent] = after[parent] ?? null;
+				}
+				continue;
+			}
 			changes[key] = this.state[key];
 		}
 		for (const day of new Set([...this.state.achievedDays, ...this.loadedState.achievedDays])) {
@@ -703,13 +710,9 @@ export class ArrangeStore {
 				// the optional global-order update so an order conflict cannot block creation.
 				await this.app.vault.create(path, markdown({ gvid: id, gvkit_arrange: true,
 					title: title.trim(), parent, date, completed_at: null, pinned: false, ...(repeat ? {repeat,repeat_instance:createGvid()} : {}) }, ''));
-				if (!this.configIssue && !this.hasConfigConflict('order')) {
+				if (!this.configIssue) {
 					this.state.order = moveInOrder(this.state.order, this.items, id);
-					try {
-						await this.saveState('create', { kind: 'move', ids: [id], pins: this.pins() });
-					} catch (error) {
-						if (!this.hasConfigConflict('order')) throw error;
-					}
+					await this.saveState('create', { kind: 'move', ids: [id], pins: this.pins() });
 				}
 				// When order is awaiting confirmation, load() appends the new ID
 				// through pendingOrder(); the item remains usable on every device.
@@ -741,7 +744,7 @@ export class ArrangeStore {
 						if (parentFile.path !== completedParent.path) await this.app.fileManager.renameFile(parentFile, completedParent.path);
 					}
 					this.state.order = oldOrder;
-					if (!this.configIssue && !this.hasConfigConflict('order'))
+					if (!this.configIssue)
 						await this.saveState('create_restore', { kind: 'remove', ids: [id], pins: [] });
 					await this.load();
 				} catch {
@@ -775,7 +778,6 @@ export class ArrangeStore {
 		return this.serial('complete', () => this.changeCompletion(id, done, expected));
 	}
 	private async changeCompletion(id: string, done: boolean, expected?: ArrangeItem, onWrite?: (before: string, after: string) => void): Promise<boolean> {
-		this.requireConfigFields('timezone', 'rewardsEnabledAt');
 		const folder = done ? DONE : TODO;
 		await this.requireFolder(folder);
 		const item = this.items.find(item => item.id === id);
@@ -800,7 +802,7 @@ export class ArrangeStore {
 		}
 		const destination = `${folder}/${this.file(id).name}`;
 		if (destination !== item.path && this.app.vault.getAbstractFileByPath(destination)) throw Error('目标目录已有同名文件，事项未改动');
-		if (done && !this.state.rewardsEnabledAt && !this.configIssue) {
+		if (done && !this.state.rewardsEnabledAt && !this.configIssue && !this.hasConfigConflict('rewardsEnabledAt')) {
 			this.state.rewardsEnabledAt = new Date().toISOString();
 			await this.saveState('complete_enable_rewards');
 		}
@@ -821,13 +823,13 @@ export class ArrangeStore {
 		const file = this.file(id);
 		await this.app.fileManager.renameFile(file, `${folder}/${file.name}`);
 		await this.load();
-		if (!this.configIssue && !this.hasConfigConflict('order')) await this.saveState('complete', { kind: done ? 'remove' : 'move', ids: [id], pins: this.pins() });
+		if (!this.configIssue) await this.saveState('complete', { kind: done ? 'remove' : 'move', ids: [id], pins: this.pins() });
 		return true;
 	}
 
 	/** One atomic Markdown process commits both the completion and its successor. */
 	private async changeRepeatCompletion(item: ArrangeItem, done: boolean, onWrite?: (before: string, after: string) => void): Promise<boolean> {
-		if (done && !this.state.rewardsEnabledAt && !this.configIssue) {
+		if (done && !this.state.rewardsEnabledAt && !this.configIssue && !this.hasConfigConflict('rewardsEnabledAt')) {
 			this.state.rewardsEnabledAt = new Date().toISOString();
 			await this.saveState('complete_enable_rewards');
 		}
@@ -998,15 +1000,17 @@ export class ArrangeStore {
 			// A move preserves the original Markdown and every completion fact.
 			await this.app.fileManager.renameFile(file, destination);
 			await this.load();
-			if (!this.configIssue && !this.hasConfigConflict('order')) await this.saveState('archive', { kind: 'remove', ids: [id], pins: [] });
+			if (!this.configIssue) await this.saveState('archive', { kind: 'remove', ids: [id], pins: [] });
 		});
 	}
 	/** Called only on actual presentation, never on background load/refresh. */
 	enter(trigger = 'enter'): Promise<void> {
+		// Only a real presentation performs daily rollover; loads and ordinary
+		// item actions must remain read-only with respect to business-day state.
 		return this.serial(trigger, async () => {
 			if (this.configIssue) return;
 			if (!this.state.rewardsEnabledAt && !this.hasConfigConflict('rewardsEnabledAt')) { this.state.rewardsEnabledAt = new Date().toISOString(); await this.saveState('enable_rewards'); }
-			if (this.hasConfigConflict('specialReminderDay', 'order', 'dailyGoal', 'timezone')) return;
+			if (this.hasConfigConflict('specialReminderDay', 'dailyGoal', 'timezone')) return;
 			const day = dayKey(new Date(), this.state.timezone);
 			if (this.state.specialReminderDay === day) return;
 			const previous = copyState(this.state);
@@ -1022,7 +1026,7 @@ export class ArrangeStore {
 				this.state = previous;
 				throw Error('特别提醒置顶未保存，请重新进入自御重试');
 			}
-		});
+		}, false, true);
 	}
 	toggleSpecialReminder(id: string): Promise<void> {
 		return this.serial('toggleSpecialReminder', async () => {
@@ -1038,14 +1042,11 @@ export class ArrangeStore {
 			const item = this.items.find(item => item.id === id);
 			if (!item || item.completedAt || (parentScope !== undefined && item.parent !== parentScope)) return;
 			const previous = JSON.stringify(this.state.childOrders);
-			const materialized = parentScope !== undefined
-				? (this.materializeChildOrder(parentScope), [parentScope])
-				: this.materializeCompatibilityParents([item]);
+			if (parentScope !== undefined) this.materializeChildOrder(parentScope);
+			else this.materializeCompatibilityParents([item]);
 			if (JSON.stringify(this.state.childOrders) !== previous) {
-				const expected = Object.fromEntries(materialized.map(parent => [parent, [...this.state.childOrders[parent]!] ]));
-				await this.saveState('toggle_pin');
-				if (Object.entries(expected).some(([parent, slots]) => !sameValue(this.state.childOrders[parent], slots)))
-					throw Error('子事项顺序尚未生效，请先处理设置待确认');
+				try { await this.saveState('toggle_pin'); }
+				catch { this.state = copyState(this.loadedState); }
 			}
 			await this.patch(id, { pinned: !item.pinned }); await this.load();
 			await this.saveState('toggle_pin');
@@ -1201,16 +1202,13 @@ export class ArrangeStore {
 			} else {
 				if (action.kind === 'pin') {
 					const previous = JSON.stringify(this.state.childOrders);
-					const materialized = parentScope !== undefined
-						? (this.materializeChildOrder(parentScope), [parentScope])
-						: this.materializeCompatibilityParents(current);
+					if (parentScope !== undefined) this.materializeChildOrder(parentScope);
+					else this.materializeCompatibilityParents(current);
 					const childChanged = JSON.stringify(this.state.childOrders) !== previous;
-					// Preserve global pin slots and, for R4, persist every required compatibility baseline before pin/unpin.
+				// Pin state is item data. Its optional order baseline must not block it.
 					if (childChanged || action.value && current.some(item => !item.pinned)) {
-						const expected = Object.fromEntries(materialized.map(parent => [parent, [...this.state.childOrders[parent]!] ]));
-						await this.saveState('batch_pin_slots');
-						if (Object.entries(expected).some(([parent, slots]) => !sameValue(this.state.childOrders[parent], slots)))
-							throw Error('子事项顺序尚未生效，请先处理设置待确认');
+						try { await this.saveState('batch_pin_slots'); }
+						catch { this.state = copyState(this.loadedState); }
 					}
 				}
 				const wanted=action.value;

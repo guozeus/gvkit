@@ -97,14 +97,15 @@ export function renderQuickSettings(root: HTMLElement, synth: SpeechSynthesis | 
 export class QuickSettingsModal extends Modal {
 	private cleanup: (() => void) | null = null;
 	private closed = false;
-	constructor(app: App, private synth: SpeechSynthesis | undefined, private store: SpeechPreferencesStore) { super(app); }
+	constructor(app: App, private synth: SpeechSynthesis | undefined, private store: SpeechPreferencesStore, private arrange: ArrangeStore) { super(app); }
 	onOpen(): void {
 		this.closed = false;
 		this.modalEl.classList.add('gvkit-quick-settings-modal');
 		this.setTitle('GVKit 快捷设置');
 		this.cleanup = renderQuickSettings(this.contentEl, this.synth, this.store);
-		const arrange = new ArrangeStore(this.app);
-		void arrange.load().then(() => { if (!this.closed) renderArrangeTipsSettings(this.contentEl, arrange); }).catch(() => {
+		// Reuse the single ArrangeStore and perform a read-only refresh. Opening
+		// quick settings must never create a second writer or trigger day rollover.
+		void this.arrange.refreshDocument().then(() => { if (!this.closed) renderArrangeTipsSettings(this.contentEl, this.arrange); }).catch(() => {
 			if (!this.closed) this.contentEl.createEl('p', { text: '置顶提醒配置暂时无法读取，请关闭后重试。' });
 		});
 	}

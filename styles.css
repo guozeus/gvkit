@@ -542,8 +542,10 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange-conflict-choice { display: block; width: 100%; height: auto; white-space: normal; text-align: left; margin: 8px 0; padding: 10px; }
 
 /* Current host Sync state is visible without opening a sidebar. */
-button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; width: auto; min-height: 28px; padding: 4px 6px; border: 0; box-shadow: none; background: transparent; color: var(--text-muted); font-size: 12px; white-space: nowrap; touch-action: manipulation; }
+button.gvkit-sync-status { position: relative; overflow: visible; display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; width: auto; min-height: 28px; padding: 4px 6px; border: 0; box-shadow: none; background: transparent; color: var(--text-muted); font-size: 12px; white-space: nowrap; touch-action: manipulation; }
 .gvkit-sync-status svg { width: 14px; height: 14px; }
+.gvkit-sync-status-count { position: absolute; inset-block-start: -4px; inset-inline-end: -4px; z-index: 1; min-width: 14px; height: 14px; padding: 0 3px; border: 1px solid var(--background-primary); border-radius: 999px; background: var(--text-error); color: var(--text-on-accent, #fff); font-size: 9px; font-weight: 700; line-height: 12px; text-align: center; box-sizing: border-box; }
+.gvkit-sync-status-count[hidden] { display: none; }
 .gvkit-sync-status[data-state="synced"] { justify-content: center; width: 28px; height: 28px; padding: 4px; color: var(--color-blue, #2563eb); }
 .gvkit-sync-status[data-state="synced"] [role="status"] { display: none; }
 .gvkit-sync-status[data-state="synced"] svg { width: var(--icon-size, 18px); height: var(--icon-size, 18px); }

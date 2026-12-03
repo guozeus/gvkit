@@ -83,9 +83,9 @@ test('v2 projection convergence and bounded ordering payload',async()=>{
   assert.deepEqual(m.project(base,[second,manual,auto]).state.order,['b','c','a']);
   const newer=op('new',{dailyGoal:{day:'2026-11-23',id:'a'}},{clock:1});const late={...auto,id:'z-late',clock:5};
   assert.equal(m.project(base,[newer,late]).state.dailyGoal.id,'a');
-  const concurrent=op('0-manual',{}, {order:{kind:'move',ids:['b'],pins:[]},expected:{order:''}});
+  const concurrent=op('z-manual',{}, {order:{kind:'move',ids:['b'],pins:[]},expected:{order:''}});
   const nextGoal=op('next',{dailyGoal:{day:'2026-11-23',id:'a'}},{clock:2,parents:['business:e:rollover:2026-11-23'],expected:{dailyGoal:'business:e:rollover:2026-11-23'}});
-  const resolved=m.project(base,[auto,nextGoal,concurrent]);assert.equal(resolved.state.dailyGoal.id,'a');assert.equal(resolved.deferred.size,0);assert.deepEqual(resolved.state.order,['b','a','c']);
+  const resolved=m.project(base,[auto,nextGoal,concurrent]);assert.equal(resolved.state.dailyGoal.id,'a');assert.equal(resolved.deferred.size,0);assert.deepEqual(resolved.state.order,['b','c','a']);
   const other={...auto,id:'other',changes:{dailyGoal:{day:'2026-11-23',id:null,returnedId:'b'}}};
   const conflict=m.project(base,[auto,other]);assert.equal(conflict.applied.has('other'),false);assert.equal(conflict.conflicts.has('other'),true);
   const many={...base,state:{...base.state,order:Array.from({length:10000},(_,i)=>String(i))}};

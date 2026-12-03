@@ -1,4 +1,5 @@
 import { Notice, setIcon, type App, type EventRef, type Plugin } from 'obsidian';
+import type { ArrangeStore } from './arrangeStore';
 
 interface NativeEvents {
  on?(name: string, callback: () => void): EventRef;
@@ -49,8 +50,13 @@ export function syncState(sync: NativeSync | null | undefined, online = true): S
  } catch { return 'unknown'; }
 }
 
+/** Count shown over the native Sync checkmark when GVKit has real field conflicts. */
+export function conflictBadgeText(count: number): string {
+ return count <= 0 ? '' : count > 99 ? '99+' : String(count);
+}
+
 /** A single native header control follows the active document on every device. */
-export function registerSyncStatus(plugin: Plugin): void {
+export function registerSyncStatus(plugin: Plugin, store: ArrangeStore, openConflicts: () => void): void {
  const app = plugin.app as SyncApp;
  const manager = app.internalPlugins;
  let sync: NativeSync | null | undefined;
@@ -58,7 +64,11 @@ export function registerSyncStatus(plugin: Plugin): void {
  let button: HTMLButtonElement | null = null;
  let icon: HTMLElement | null = null;
  let label: HTMLElement | null = null;
+ let badge: HTMLElement | null = null;
  let disposed = false;
+ let projectionRefresh: Promise<void> | null = null;
+ let projectionDirty = false;
+ const pendingCount = () => store.v2.projection?.pending.size ?? 0;
  const detach = () => {
   if (statusRef) sync?.offref?.(statusRef);
   statusRef = null;
@@ -68,6 +78,7 @@ export function registerSyncStatus(plugin: Plugin): void {
   catch { return undefined; }
  };
  const open = () => {
+  if (pendingCount()) { openConflicts(); return; }
   try {
    const active = current();
    if (typeof active?.showSyncLog === 'function') active.showSyncLog();
@@ -91,6 +102,7 @@ export function registerSyncStatus(plugin: Plugin): void {
    button.type = 'button'; button.className = 'gvkit-sync-status clickable-icon';
    icon = button.appendChild(doc.createElement('span')); icon.setAttribute('aria-hidden', 'true');
    label = button.appendChild(doc.createElement('span')); label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite');
+   badge = button.appendChild(doc.createElement('span')); badge.className = 'gvkit-sync-status-count'; badge.setAttribute('aria-hidden', 'true');
    button.onclick = open;
   }
   if (button.parentElement !== parent) parent.prepend(button);
@@ -99,10 +111,31 @@ export function registerSyncStatus(plugin: Plugin): void {
   if (button.dataset.state !== state) {
    button.dataset.state = state;
    setIcon(icon!, presentation.icon); label!.textContent = presentation.text;
-   button.title = `Obsidian Sync · ${presentation.text}`;
-   button.setAttribute('aria-label', `${button.title}，查看同步日志或设置`);
   }
+  const count = pendingCount(), countText = conflictBadgeText(count);
+  badge!.textContent = countText; badge!.hidden = !countText;
+  button.dataset.pendingCount = String(count);
+  button.title = count
+   ? `Obsidian Sync · ${presentation.text} · ${count}项设置待确认，点击处理`
+   : `Obsidian Sync · ${presentation.text}`;
+  button.setAttribute('aria-label', count ? button.title : `${button.title}，查看同步日志或设置`);
  };
+ const refreshProjection = () => {
+  projectionDirty = true;
+  if (projectionRefresh) return;
+  projectionRefresh = (async () => {
+   while (projectionDirty) {
+    projectionDirty = false;
+    try { await store.refreshDocument(); } catch { /* the existing view reports read failures */ }
+   }
+  })().finally(() => {
+   projectionRefresh = null;
+   refresh();
+   if (projectionDirty) refreshProjection();
+  });
+ };
+ const isArrangeOperation = (file: { path: string }) =>
+  file.path === 'settings/gvkit/arrange-v2/activation.md' || file.path.startsWith('settings/gvkit/arrange-v2/ops/');
  const listen = (doc: Document) => {
   plugin.registerDomEvent(doc, 'visibilitychange', refresh);
   const win = doc.defaultView;
@@ -116,10 +149,14 @@ export function registerSyncStatus(plugin: Plugin): void {
   const ref = manager.on('change', refresh);
   plugin.register(() => manager.offref!(ref));
  }
+ plugin.registerEvent(app.vault.on('create', file => { if (isArrangeOperation(file)) refreshProjection(); }));
+ plugin.registerEvent(app.vault.on('modify', file => { if (isArrangeOperation(file)) refreshProjection(); }));
+ plugin.registerEvent(app.vault.on('delete', file => { if (isArrangeOperation(file)) refreshProjection(); }));
  plugin.registerEvent(app.workspace.on('active-leaf-change', refresh));
  plugin.registerEvent(app.workspace.on('layout-change', refresh));
  plugin.registerEvent(app.workspace.on('window-open', (_win, win) => listen(win.document)));
  listen(app.workspace.containerEl.ownerDocument);
+ plugin.registerDomEvent(app.workspace.containerEl.ownerDocument, 'gvkit-arrange-conflict-change', refresh);
  plugin.register(() => { disposed = true; detach(); button?.remove(); });
- app.workspace.onLayoutReady(refresh);
+ app.workspace.onLayoutReady(refreshProjection);
 }
