@@ -49,9 +49,9 @@
 
 | 批次 | 责任 | 正式身份 | 状态 | 结果处置 |
 | --- | --- | --- | --- | --- |
-| 主控 | 意图、排队、监督、回收、Vault/最终收口 | target `ct_f5d8096ac25531475424b991f5e5a44b`; thread `01a23a1a-4fe8-71e3-b8d2-fabcd8d9c6ff` | 进行中 | 第一批已发布并按路由回写；准备派发第二批 |
-| 第一批 | 唯一制作与发布 | target `ct_5313f18cdbceac97d9df0ec2f08f5af5`; session `codex-20261203-121712`; thread `01a23a1e-eff5-77f3-9555-e88fd889ae7e`; profile `gpt-5.6-sol-high` | 已制作、提交、正式发布并匿名验收 | `0.7.33` / `62a8eac` / Release `467254754`；待主控按下方边界回写第一批事项，第一批收口前不启动第二批 |
-| 第二批 | 唯一制作与发布 | target `ct_cb24fb24a04ffd0b495c1f77fea1df5e`; session `codex-20261203-123134`; thread `01a23a2c-191e-76a1-ada4-f7d88e997b02` | 已制作、提交、正式发布并匿名验收 | `0.7.34` / `cad4d57` / Release `467261450`；待主控按下方边界回写第二批事项 |
+| 主控 | 意图、排队、监督、回收、Vault/最终收口 | target `ct_f5d8096ac25531475424b991f5e5a44b`; thread `01a23a1a-4fe8-71e3-b8d2-fabcd8d9c6ff` | 已完成 | 两批均已严格串行发布并按正式路由回写，各自交制作人真机验收 |
+| 第一批 | 唯一制作与发布 | target `ct_5313f18cdbceac97d9df0ec2f08f5af5`; session `codex-20261203-121712`; thread `01a23a1e-eff5-77f3-9555-e88fd889ae7e`; profile `gpt-5.6-sol-high` | 已制作、提交、正式发布并匿名验收 | `0.7.33` / `62a8eac` / Release `467254754`；事项已回写 `development_completed:true` |
+| 第二批 | 唯一制作与发布 | target `ct_cb24fb24a04ffd0b495c1f77fea1df5e`; session `codex-20261203-123134`; thread `01a23a2c-191e-76a1-ada4-f7d88e997b02`；故障接续 `/root/batch2_executor` | 已制作、提交、正式发布并匿名验收 | `0.7.34` / `cad4d57` / Release `467261450`；事项已回写 `development_completed:true` |
 
 ### 第一批执行进展
 
@@ -113,6 +113,18 @@
 - 三资产匿名下载均 HTTP 200 且与本次生产构建逐字节一致：`main.js` 596182 字节 / `58ebc3dd4d64b9576cb5fb967f7bd4ff578c9980eb1eac8bfb83c9776095120d`；`manifest.json` 277 字节 / `c4f62477a902b2202aee6c627c756f8349352b191bafa791ce018383cc27451e`；`styles.css` 52223 字节 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`。
 - 已验证等级：`static`（真实调用/容器/影响路径核对、直接差异、TypeScript、diff）、`production_build`、`production_readonly`（公开 Release/API/三资产匿名逐字节读回）。按本批边界未运行测试套件、大规模回归或浏览器 QA；未在真实 Obsidian 桌面/手机验证首次打开、手工滚动、双 pane 恢复与 BRAT 更新体验。制作人需通过 BRAT 更新到 `0.7.34` 后在真实桌面和手机体验；提交发布不等于真机验收。
 - 第二批业务、提交、正式发布和公开资产核验已完成。本会话不改 Vault 事项、不标 `development_completed`、不碰父项其它子项；主控下一步应先按 `arrange.ai_execution_handoff` 路由读回本文，仅回写第二批事项 `01a2397b-6c6b-7179-9c9b-b54577e4587a` 的简短交付说明、本文路径与 `development_completed:true`，不改 `completed_at`、父项或兄弟项，并保留桌面/手机真机体验为未验。
+
+### 第二批 Vault 收口
+
+- 主控已按 source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704` 的正式 `arrange.ai_execution_handoff` 路由执行，并读回本记录。
+- 第二批准确事项 `01a2397b-6c6b-7179-9c9b-b54577e4587a` 已写入简短交付说明、本文项目相对路径及 `development_completed: true`；读回 SHA-256 `daabd35703d3d198e0693d218fbc33a3096e83fc9eba4ba2ad5a5e1e0f562cb6`，`completed_at` 仍为空。
+- 父事项读回 SHA 未变 `4079322dc30e243dc42fa65d54a92e461191725ee992dfe290628b2d9720dcc3`；第一批事项读回 SHA 未变 `e8ac0c362d5e5a53cfcf22e67d440b8f28b4db1839607722990e44d8e204338d`。两条指定直接子事项均已各自标记 AI 已执行待验收，未连带父项、兄弟项或真实完成字段。
+
+## 主控最终收口
+
+- 严格串行顺序完成：第一批 `0.7.33` 发布与事项回写完成后才启动第二批；第二批 `0.7.34` 发布与事项回写现已完成。
+- `master` / `origin/master` 在第二批发布记录提交 `70bbd6b` 时一致，正式功能 tag `0.7.34` 固定指向 `cad4d578faeef53a9ed96463bbd463367a959658`；Release `467261450` 及三资产匿名逐字节读回均已核实。
+- 本事项只剩制作人通过 BRAT 更新至 `0.7.34` 后进行桌面与手机真机体验；AI 未代勾 `completed_at`，该体验不属于本轮已验证结论。
 
 ## Vault 回写边界
 
