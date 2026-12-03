@@ -87,7 +87,7 @@ test('v2 projection convergence and bounded ordering payload',async()=>{
   const nextGoal=op('next',{dailyGoal:{day:'2026-11-23',id:'a'}},{clock:2,parents:['business:e:rollover:2026-11-23'],expected:{dailyGoal:'business:e:rollover:2026-11-23'}});
   const resolved=m.project(base,[auto,nextGoal,concurrent]);assert.equal(resolved.state.dailyGoal.id,'a');assert.equal(resolved.deferred.size,0);assert.deepEqual(resolved.state.order,['b','c','a']);
   const other={...auto,id:'other',changes:{dailyGoal:{day:'2026-11-23',id:null,returnedId:'b'}}};
-  const conflict=m.project(base,[auto,other]);assert.equal(conflict.applied.has('other'),false);assert.equal(conflict.conflicts.has('other'),true);
+  const conflict=m.project(base,[auto,other]);assert.equal(conflict.applied.has('other'),true);assert.equal(conflict.conflicts.size,0);assert.equal(conflict.pending.size,0);
   const many={...base,state:{...base.state,order:Array.from({length:10000},(_,i)=>String(i))}};
   const move=op('move',{}, {order:{kind:'move',ids:['9999'],before:'1',pins:['0']}});
   assert.ok(JSON.stringify(move).length<350);const start=performance.now();const result=m.project(many,[move]);assert.equal(result.state.order[1],'9999');assert.ok(performance.now()-start<1000);

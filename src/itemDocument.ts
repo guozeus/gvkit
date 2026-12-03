@@ -62,7 +62,7 @@ export class ItemDocuments {
 
 	private async render(root: string, path: string, gvid: string): Promise<string> {
 		const item = this.store.items.find(value => value.id === root);
-		if (!item || this.store.configIssue || this.store.hasConfigConflict('order', 'childOrders'))
+		if (!item || this.store.configIssue)
 			throw Error('事项或排序暂未同步，请待同步后重试');
 		return renderItemDocument(item, id => this.store.directChildren(id, true),
 			gvid, itemDocumentLink(path), id => this.store.sheetSourceReady(id),

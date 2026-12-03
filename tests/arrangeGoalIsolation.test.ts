@@ -10,7 +10,7 @@ test('v2 missing goal dependency isolates goal while independent fields and comp
   await s.configure({keyboardGap:18});assert.equal(s.state.listFontSize,28);
   assert.equal(await s.complete('healthy',true),true);assert.equal(s.rewards.find((r:any)=>r.id==='healthy').points,3);
   assert.equal(s.state.dailyGoal.day,'2026-11-22','missing is not implicitly completed');
-  x.item('late');await s.load();assert.equal(s.goalIssue,null);assert.equal(s.state.dailyGoal.returnedId,'late');
+  x.item('late');await s.enter();assert.equal(s.goalIssue,null);assert.equal(s.state.dailyGoal.returnedId,'late');
   assert.equal(s.state.order[0],'late');
   const original=x.data.get('settings/gvkit/arrange.md');
   x.put('settings/gvkit/arrange.md','---\ndailyGoal:\n  id: [\n---\n');await s.configure({keyboardGap:19});assert.equal(s.state.keyboardGap,19);

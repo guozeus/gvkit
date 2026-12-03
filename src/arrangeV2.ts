@@ -120,28 +120,28 @@ function operationTime(id: string): number | null {
 }
 function compareOperations(a: ArrangeOperation, b: ArrangeOperation): number {
   const at = operationTime(a.id), bt = operationTime(b.id);
-  if (at !== null && bt !== null && at !== bt) return at - bt;
+  if (at !== null && bt !== null) return at - bt || a.id.localeCompare(b.id);
   return a.clock - b.clock || a.id.localeCompare(b.id);
 }
 
-/** Replay by creation time. Pure ordering metadata is rebased; content/config fields retain conflict confirmation. */
+/** Replay configuration and ordering operations by actual creation time.
+ * Settings and order are last-write-wins; item Markdown is merged by Obsidian Sync. */
 export function project(base: Activation, operations: readonly ArrangeOperation[], invalid = new Set<string>()): Projection {
-  const state = clone(base.state), versions: Record<string, string> = {}, applied = new Set<string>(), deferred = new Set<string>(), conflicts = new Set<string>();
+  const state = clone(base.state), versions: Record<string, string> = {};
+  const applied = new Set<string>(), deferred = new Set<string>();
+  const conflicts = new Set<string>(invalid), pending = new Map<string, string[]>();
   const sorted = operations.filter(op => op.epoch === base.epoch && !invalid.has(op.id)).sort(compareOperations);
   const seen = new Map<string, ArrangeOperation>();
-  for (const op of sorted) { const previous = seen.get(op.id); if (previous && !equal(previous, op)) invalid.add(op.id); seen.set(op.id, op); }
-  const pending = new Map<string, string[]>(), observed = new Set<string>();
+  for (const op of sorted) {
+    const previous = seen.get(op.id);
+    if (previous && !equal(previous, op)) { invalid.add(op.id); conflicts.add(op.id); }
+    seen.set(op.id, op);
+  }
   const childOrderSnapshots = new Map<string, Record<string, string[]>>([['', clone(base.state.childOrders)]]);
-  const isolate = (op: ArrangeOperation, fields: string[]) => {
-    for (const field of fields) {
-      const ids = new Set(pending.get(field) ?? []);
-      if (versions[field]) ids.add(versions[field]!);
-      ids.add(op.id); pending.set(field, [...ids].sort()); conflicts.add(field);
-    }
-  };
   const applyChange = (field: string, value: unknown, op: ArrangeOperation) => {
     if (field.startsWith('achieved:')) {
-      const day = field.slice(9); state.achievedDays = state.achievedDays.filter(x => x !== day);
+      const day = field.slice(9);
+      state.achievedDays = state.achievedDays.filter(x => x !== day);
       if (value) state.achievedDays.push(day);
     } else if (field === 'childOrders' && record(value)) {
       const prior = childOrderSnapshots.get(op.expected.childOrders ?? '') ?? {};
@@ -160,50 +160,34 @@ export function project(base: Activation, operations: readonly ArrangeOperation[
       state.childOrders = next;
     } else (state as unknown as Record<string, unknown>)[field] = clone(value);
   };
+
   let remaining = [...seen.values()].filter(op => !invalid.has(op.id)), clock = 0;
   while (remaining.length) {
-    const later: ArrangeOperation[] = []; let progressed = false;
+    const later: ArrangeOperation[] = [];
+    let progressed = false;
     for (const op of remaining) {
       clock = Math.max(clock, op.clock);
-      // Global order and per-parent order rebase directly. Legacy whole-record
-      // childOrders writes still wait for their base so changed parents can merge.
-      const independentOrderParents = new Set(Object.entries(op.expected)
-        .filter(([field]) => field === 'order' || field.startsWith('childOrder:')).map(([, id]) => id).filter(Boolean));
-      const businessParents = new Set(Object.entries(op.expected).filter(([field]) => !isOrderingField(field)).map(([, id]) => id).filter(Boolean));
-      const requiredParents = op.parents.filter(id => !independentOrderParents.has(id) || businessParents.has(id));
-      const unresolvedResolutions = Object.entries(op.resolves ?? {}).filter(([field]) => !isOrderingField(field))
-        .flatMap(([, ids]) => ids).some(id => !observed.has(id) && !applied.has(id));
-      if (requiredParents.some(id => !applied.has(id)) || unresolvedResolutions) { later.push(op); continue; }
-      progressed = true; observed.add(op.id);
+      // A missing causal record is a sync-delivery delay, not a user conflict.
+      if (op.parents.some(parent => !applied.has(parent))) { later.push(op); continue; }
+      progressed = true;
       const key = businessKey(op);
-      if (key && applied.has(key)) continue;
-      const mismatches = Object.keys(op.expected).filter(field => !isOrderingField(field) && (versions[field] ?? '') !== op.expected[field]);
-      const unresolved = Object.keys(op.expected).filter(field => !isOrderingField(field) && pending.has(field)
-        && !equal(op.resolves?.[field]?.slice().sort(), pending.get(field)));
-      if (op.automatic && (mismatches.length || unresolved.length)) {
-        if (unresolved.length) { isolate(op, unresolved); continue; }
-        // This automatic snapshot is stale. Do not claim the business key:
-        // a later, correctly based operation for the same day may still arrive.
-        applied.add(op.id);
-        continue;
+      if (key && applied.has(key)) { applied.add(op.id); continue; }
+      if (op.automatic) {
+        const stale = Object.keys(op.expected).some(field =>
+          !isOrderingField(field) && (versions[field] ?? '') !== op.expected[field]);
+        if (stale) { applied.add(op.id); continue; }
       }
-      const blocked = new Set([...mismatches, ...unresolved]);
-      if (blocked.size) isolate(op, [...blocked]);
-      let changed = false;
+      // Every ordinary setting and order intent is applied in creation order.
       for (const [field, value] of Object.entries(op.changes)) {
-        if (!isOrderingField(field) && blocked.has(field)) continue;
-        applyChange(field, value, op); versions[field] = key ?? op.id;
-        if (op.resolves?.[field]) { pending.delete(field); conflicts.delete(field); }
-        changed = true;
+        applyChange(field, value, op);
+        versions[field] = key ?? op.id;
       }
       if (op.order) {
         state.order = applyOrder(state.order, op.order);
         versions.order = key ?? op.id;
-        if (op.resolves?.order) { pending.delete('order'); conflicts.delete('order'); }
-        changed = true;
       }
-      if (changed || !blocked.size) applied.add(op.id);
-      if (key && changed) { applied.add(key); business.set(key, op); }
+      applied.add(op.id);
+      if (key) applied.add(key);
     }
     if (!progressed) { for (const op of later) deferred.add(op.id); break; }
     remaining = later;

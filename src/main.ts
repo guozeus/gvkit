@@ -204,7 +204,7 @@ export default class GvkitPlugin extends Plugin {
 		let sheets!: DingTalkSheets;
 		let itemDocuments!: ItemDocuments;
 		const arrange = registerArrange(this, target => this.openCollabBoard(target), target => sheets.open(target), target => itemDocuments.open(target));
-		registerSyncStatus(this, arrange.store, () => (this.app as typeof this.app & { commands: { executeCommandById(id: string): boolean } }).commands.executeCommandById('gvkit:resolve-arrange-conflicts'));
+		registerSyncStatus(this);
 		sheets = new DingTalkSheets(this, arrange.store);
 		itemDocuments = new ItemDocuments(this, arrange.store);
 		registerAutoUpdate(this, () => {

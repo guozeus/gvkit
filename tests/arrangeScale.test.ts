@@ -111,7 +111,7 @@ test('a presentation refresh with a previous-day goal reads live completion befo
  const file = x.item('goal'); const host = cachedVault(x);
  await x.vault.read(file);
  x.data.set(file.path, md({ ...fields(x.data.get(file.path)!), completed_at: new Date().toISOString() }));
- host.reset(); const store = x.store(); await store.refresh();
+ host.reset(); const store = x.store(); await store.enter();
  assert.equal(store.state.dailyGoal, null);
  assert.equal(x.ops().some((op: any) => op.order?.kind === 'front'), false);
  assert.ok(host.count() > 1, 'rollover bypasses the old presentation cache');
