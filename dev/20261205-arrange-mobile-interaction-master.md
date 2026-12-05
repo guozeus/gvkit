@@ -71,3 +71,25 @@
 - 发布后全程匿名读回：公开仓库仍为 public，远端 `master` 与 tag `0.7.37`（tag object `4bff62e3415e328dde6d928afc59d50ff8626b16`）均解引用到 `08b22fb`；latest Release 三个资产名称精确为 `main.js`、`manifest.json`、`styles.css`。三资产匿名下载均 HTTP 200，字节数与 SHA-256 分别为 605394 / `99bd924c40f3dc2f3473d7d46ccd5db45e90337c99f4760d44d9daa0e80bbe35`、277 / `ac677b9a42fe9226ca06879c6280e12cdd937ed01035b0a096068f00c5c4a4e7`、52223 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`，与本次真实生产构建逐字节一致。
 - A 代码、聚焦验证、项目提交、正式发布和匿名资产验收均完成。验证等级：`static`（真实调用链、影响路径、TypeScript、diff）、聚焦生产代码路径 DOM/Store 测试、`production_build`、`production_readonly`（公开 Git/Release/API/资产匿名读回）。未验证且不冒充：真实 iPhone/Obsidian/BRAT 的长按手感与列表滚动竞争仍需制作人更新后体验；提交发布不等于真机验收。清单仅剩按正式共享路由回写 A 并读回，B 仍未开始。
 - A 事项已按正式 `arrange.ai_execution_handoff` 路由（canonical `arrange.execute_direct_children`，source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704`）准确回写：保留原业务标题与 parent，仅追加 0.7.37 简短交付说明、本项目记录路径并设置 `development_completed: true`。读回 A SHA-256 `e47761c4cb8df2b44ef5bd50e5c8d2ef9bd46cb40a22c50e8457d55a2ab0c3b1`，`completed_at` 仍为空；B SHA-256 `abd2a251764e887388357946bdf0ee639886ec97f6a55654608f2327e1bcb74c` 未改且无 AI 完成标记；父事项 SHA-256 `4079322dc30e243dc42fa65d54a92e461191725ee992dfe290628b2d9720dcc3` 未改。A 清单全部完成，B 未开始。
+
+### B 批次｜修复手机输入子事项时定位异常
+- 状态：首次任务已从原生 thread 精确读回，专业会话正在执行 B。
+- 唯一源码写入者：target `ct_2d70aedba6fc6c63dc35baa45f36815b`；session `codex-20261205-162441`。
+- 原生 thread：`01a2454e-3c0c-7fb1-b9d7-37a9eba5f701`。
+- 请求模型：`gpt-5.6-sol-high`；原生界面实际读回 `GPT-5.6-Sol high`，项目 `/root/gvkit`，状态 Working。
+- 创建路由：`codex.web_console.session.create`，source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704`。
+- 首次任务标记：`GVKIT_ARRANGE_MOBILE_INPUT_B_20261205_R1`。正式后端因 Codex v0.174.0 分隔线误判草稿而拒绝且 `mutation_started:false`；核验同一新建目标的原生输入为空后，按本文既定兜底从原生交互入口投递一次。原生 rollout 已读回唯一任务标题与准确 thread，送达已确认。
+- 责任边界：只完成 B 的查因、实现、聚焦验证、项目级提交、公开发布、匿名资产校验和准确事项回写；A 已发布成果必须保留，不重复制作或改写 A 事项。
+- 当前专业线程已绑定同一开发台账 work `work_33e79c10eed64c1582b8d0b461c7d16c`。首轮已完整实读本文两段制作人提醒、项目 `AGENTS.md`、`/etc/grealm-development-principles.json` 运行副本、现行 UE 原则与移动端输入保护规则；未修改 Codex 本体或全局环境。
+- B 短清单：①核对焦点、VisualViewport、键盘与详情滚动容器真实调用链（进行中）；②最小修复并持续记实（待办）；③聚焦测试、TypeScript、生产构建及公开准入（待办）；④项目级提交、正式 Release、三资产匿名逐字节校验（待办）；⑤仅回写 B 并读回收口（待办）。
+- 开工基线读回：`master` / `origin/master` 均为 `bbc1252`，正式版本 `0.7.37`；工作树仅有主控已写入、本专业会话继续维护的 B 台账差异。A 的源码、发布、事项回写已完成，本批不重复执行。
+- 实际调用链与根因：打开详情时 `refreshPanes()` 只对新建的 `DetailPane` 调用 `revealLatestChild()`，正确将真实滚动容器 `.gvkit-arrange-detail-scroll` 定位到最新子事项。聚焦底部新增事项 `textarea` 后，`focusin` 、VisualViewport `resize/scroll` 及宿主 `ResizeObserver` 都进入 `fit()`；它正确计算键盘可见区、补偿 host padding 并临时展开详情，但在首次进入 `gvkit-arrange-composer-keyboard` 前还无条件把同一详情滚动容器 `scrollTop` 强制设为 `0`，直接抹掉了最新子事项定位，故标题/附注回到上方。
+- 历史影响核对：该强制回顶来自 2026-11-30 详情面板重构，早于 2026-12-03 `0.7.34` “打开详情显示最新子事项”；后者增加定位时未移除这条冲突分支。键盘几何、VisualViewport 补偿、详情临时展开、输入草稿和手工滚动都不需要改造。
+- 最小修复边界：只删除聚焦新增子事项输入框时的错误强制回顶，让键盘弹出、VisualViewport/宿主后续重排和输入过程保留详情当前滚动位置；不锁滚动、不加 UI/文字、不改键盘补偿或草稿/桌面路径。现有聚焦测试中的旧断言将改为保护“最新区域及用户手工滚动位置不被键盘事件重置”。
+- 实现已完成：`src/arrangeView.ts` 只删除 `expandDetail` 初次成立时将 `currentPane.scroll.scrollTop` 设为 `0` 的两行错误分支；保留原有键盘可见性判定、VisualViewport/宿主补偿、详情全高展开、caret 拟合与所有草稿路径。`tests/arrangeViewport.test.ts` 将冲突的旧断言改为验证首次聚焦保留最新子事项位置、持续输入与 VisualViewport 变化不重置、关闭/重开键盘保留手工滚动位置；并只补齐当前生产视图早已需要的旧测试 Store 只读夹具字段。
+- 首个聚焦验证：`node --experimental-strip-types --test tests/arrangeViewport.test.ts` PASS（2/2）。首次执行先暴露该旧夹具缺少当前视图已使用的 `isolatedItems` / `v2.pending` / `directChildren()`，已只补齐夹具后真正跑到本轮路径并通过；不将夹具初始失败冒充成功。清单状态：①调用链已完成；②最小修复已完成；③其余聚焦验证与构建进行中；④提交发布待办；⑤B 回写待办。
+- 其余验证：`npx tsc --noEmit --skipLibCheck` PASS；`git diff --check` PASS；`npm run build` PASS（内含 TypeScript + production esbuild）。`tests/arrangeDetail.test.ts` 的大用例本次在无关的 v2 配置同步夹具上报“配置正在等待同步”，未到达键盘聚焦路径，未将其冒充通过；它与本轮仅删除滚动回顶及已通过的专项生产视图用例无直接关系，依当前聚焦验证足以进入发布。
+- UE 核对（本轮只涉及“打开详情后在最新子事项区输入”状态）：不新增任何信息、文字或控件；聚焦输入时保持用户当下唯一关注的最新子事项区域，保留原有输入/关闭键盘/手工滚动行动路径与反馈。七项的产品结构无新变化；位置保留有 DOM/键盘事件模拟证据，真实 iPhone/Obsidian 视觉与手感仍标为待制作人体验，不宣称真机已验。
+- 版本已升级为 `0.7.38`。本地生产资产：`main.js` 605277 字节 / SHA-256 `0b3a707b38a022b2a05e9d98550940b6c861c8393224fc1929acefcf88e5272a`；`manifest.json` 277 字节 / `f3e1cf9de0c5e11eaf23608e0bb1df0c02f0c5f30ac3f2aed5daa55d81833c9c`；`styles.css` 52223 字节 / `e7d8e394f8f55cacbfd7d0a788309b64c6aa785707c9d276c720d027a1244d5c`。
+- 公开准入：源码、测试、README 与三生产资产的固定凭据标记扫描未发现私钥或 GitHub token；Bearer 命中仅为既有测试假值及运行时从设备 SecretStorage 取值后的拼接。本轮差异未新增 URL、凭据、同步配置或外部服务。`github.release.publish` 实时共享路由查询 `not_found`，source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704`，继续沿项目已有 GitHub CLI/准确 ref 路径。
+- 发布前外部事实读回：专用 GitHub CLI 登录账号 `guozeus`，仓库 `guozeus/gvkit` 为 `PUBLIC`，默认分支 `master`；远端 `master` 与本地 HEAD 均为 `bbc1252`，本地 `origin` 防误推 pushurl 保持封锁。远端 tag 与 Release `0.7.38` 均不存在。发布外部交互契约：仅将本项目当前 `master` 快进、新建唯一 `0.7.38` tag/Release 及上传三个已校验资产；权威成功事实为远端 ref、Release API 与三资产匿名 HTTP 200/逐字节读回，不以 CLI accepted 代替。

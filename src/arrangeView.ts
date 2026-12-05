@@ -794,8 +794,6 @@ export class ArrangeView extends ItemView {
 			const keyboardVisible = keyboard > 0 || visibleBottom < ownerWindow.innerHeight
 				|| ownerWindow.innerHeight < restingHeight;
 			const expandDetail = Platform.isMobileApp && composerFocused && keyboardVisible;
-			if (expandDetail && !root.classList.contains('gvkit-arrange-composer-keyboard') && this.currentPane)
-				this.currentPane.scroll.scrollTop = 0;
 			root.classList.toggle('gvkit-arrange-composer-keyboard', expandDetail);
 			const active = root.ownerDocument.activeElement;
 			const detailEditing = Boolean(this.activePane());

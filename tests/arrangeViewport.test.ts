@@ -87,7 +87,7 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 	const leafCallbacks: (() => void)[] = [];
 	const changeLeaf = () => leafCallbacks.forEach(fn => fn());
 	try {
-		const store = { load: async () => {}, refresh: async () => {}, enableRewards: async () => {}, rewards: [], facts: () => ({ day: '2026-10-26', x: 0, y: 0, remaining: 0, achieved: false, color: 'blue' }), items: [] as any[], state: defaultArrangeState() };
+		const store = { load: async () => {}, refresh: async () => {}, enableRewards: async () => {}, rewards: [], isolatedItems: new Set(), v2: { pending: false }, facts: () => ({ day: '2026-10-26', x: 0, y: 0, remaining: 0, achieved: false, color: 'blue' }), items: [] as any[], directChildren(id: string) { return this.items.filter(item => item.parent === id); }, state: defaultArrangeState() };
 		view = new module.exports.ArrangeView({ contentEl: root, app: {
 			vault: { on: () => ({}) },
 			workspace: { getActiveViewOfType: () => active ? view : null, on: (_name: string, fn: () => void) => { leafCallbacks.push(fn); return {}; } },
@@ -211,11 +211,16 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 		title.dispatchEvent(new window.Event('touchmove', { bubbles: true })); scroller.scrollTop = 60;
 		notifyResize();
 		assert.equal(title.selectionStart, 2, 'fitting never rewrites the native caret');
-		title.blur(); input.focus();
-		scroller.scrollTop = 80;
-		input.blur(); input.focus();
+		title.blur();
+		scroller.scrollTop = 240; // Opening details positioned the newest child here.
+		input.focus();
 		assert.equal(root.classList.contains('gvkit-arrange-composer-keyboard'), true);
-		assert.equal(scroller.scrollTop, 0, 'opening composer reveals the full title first');
+		assert.equal(scroller.scrollTop, 240, 'opening the child composer keeps the newest child visible');
+		input.value = '正在输入新子事项'; input.dispatchEvent(new window.Event('input'));
+		viewport.height = 480; viewport.dispatchEvent(new window.Event('resize'));
+		assert.equal(scroller.scrollTop, 240, 'keyboard viewport changes do not reset the detail position while typing');
+		input.blur(); scroller.scrollTop = 160; input.focus();
+		assert.equal(scroller.scrollTop, 160, 'manual detail scrolling survives closing and reopening the keyboard');
 		view.detail.style.height = '180px'; view.full = false;
 		input.blur();
 		assert.equal(root.classList.contains('gvkit-arrange-composer-keyboard'), false);
