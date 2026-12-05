@@ -210,7 +210,7 @@ export default class GvkitPlugin extends Plugin {
 			save: draft => settings.setArrangeDraft(draft),
 		});
 		registerSyncStatus(this);
-		sheets = new DingTalkSheets(this, arrange.store);
+		sheets = new DingTalkSheets(this, arrange.store, settings);
 		itemDocuments = new ItemDocuments(this, arrange.store);
 		registerAutoUpdate(this, () => {
 			arrange.captureForUpdate();
