@@ -73,7 +73,7 @@
 - A 事项已按正式 `arrange.ai_execution_handoff` 路由（canonical `arrange.execute_direct_children`，source SHA-256 `bf51cbab9f2796d9813470c61bd9d997c481a60cd46a883015a303d933c8c704`）准确回写：保留原业务标题与 parent，仅追加 0.7.37 简短交付说明、本项目记录路径并设置 `development_completed: true`。读回 A SHA-256 `e47761c4cb8df2b44ef5bd50e5c8d2ef9bd46cb40a22c50e8457d55a2ab0c3b1`，`completed_at` 仍为空；B SHA-256 `abd2a251764e887388357946bdf0ee639886ec97f6a55654608f2327e1bcb74c` 未改且无 AI 完成标记；父事项 SHA-256 `4079322dc30e243dc42fa65d54a92e461191725ee992dfe290628b2d9720dcc3` 未改。A 清单全部完成，B 未开始。
 
 ### B 批次｜修复手机输入子事项时定位异常
-- 状态：首次任务已从原生 thread 精确读回，专业会话正在执行 B。
+- 状态：B 查因、最小修复、聚焦验证、项目级提交、公开发布、匿名资产校验与准确事项回写全部完成。
 - 唯一源码写入者：target `ct_2d70aedba6fc6c63dc35baa45f36815b`；session `codex-20261205-162441`。
 - 原生 thread：`01a2454e-3c0c-7fb1-b9d7-37a9eba5f701`。
 - 请求模型：`gpt-5.6-sol-high`；原生界面实际读回 `GPT-5.6-Sol high`，项目 `/root/gvkit`，状态 Working。
@@ -81,7 +81,7 @@
 - 首次任务标记：`GVKIT_ARRANGE_MOBILE_INPUT_B_20261205_R1`。正式后端因 Codex v0.174.0 分隔线误判草稿而拒绝且 `mutation_started:false`；核验同一新建目标的原生输入为空后，按本文既定兜底从原生交互入口投递一次。原生 rollout 已读回唯一任务标题与准确 thread，送达已确认。
 - 责任边界：只完成 B 的查因、实现、聚焦验证、项目级提交、公开发布、匿名资产校验和准确事项回写；A 已发布成果必须保留，不重复制作或改写 A 事项。
 - 当前专业线程已绑定同一开发台账 work `work_33e79c10eed64c1582b8d0b461c7d16c`。首轮已完整实读本文两段制作人提醒、项目 `AGENTS.md`、`/etc/grealm-development-principles.json` 运行副本、现行 UE 原则与移动端输入保护规则；未修改 Codex 本体或全局环境。
-- B 短清单：①核对焦点、VisualViewport、键盘与详情滚动容器真实调用链（进行中）；②最小修复并持续记实（待办）；③聚焦测试、TypeScript、生产构建及公开准入（待办）；④项目级提交、正式 Release、三资产匿名逐字节校验（待办）；⑤仅回写 B 并读回收口（待办）。
+- B 短清单：①真实调用链已完成；②最小修复与持续记实已完成；③聚焦测试、TypeScript、生产构建及公开准入已完成；④项目级提交、正式 Release、三资产匿名逐字节校验已完成；⑤仅回写 B 并读回已完成。
 - 开工基线读回：`master` / `origin/master` 均为 `bbc1252`，正式版本 `0.7.37`；工作树仅有主控已写入、本专业会话继续维护的 B 台账差异。A 的源码、发布、事项回写已完成，本批不重复执行。
 - 实际调用链与根因：打开详情时 `refreshPanes()` 只对新建的 `DetailPane` 调用 `revealLatestChild()`，正确将真实滚动容器 `.gvkit-arrange-detail-scroll` 定位到最新子事项。聚焦底部新增事项 `textarea` 后，`focusin` 、VisualViewport `resize/scroll` 及宿主 `ResizeObserver` 都进入 `fit()`；它正确计算键盘可见区、补偿 host padding 并临时展开详情，但在首次进入 `gvkit-arrange-composer-keyboard` 前还无条件把同一详情滚动容器 `scrollTop` 强制设为 `0`，直接抹掉了最新子事项定位，故标题/附注回到上方。
 - 历史影响核对：该强制回顶来自 2026-11-30 详情面板重构，早于 2026-12-03 `0.7.34` “打开详情显示最新子事项”；后者增加定位时未移除这条冲突分支。键盘几何、VisualViewport 补偿、详情临时展开、输入草稿和手工滚动都不需要改造。
