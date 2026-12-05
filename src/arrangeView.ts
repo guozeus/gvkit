@@ -12,9 +12,10 @@ import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_
 import { ARRANGE_STATE_PATH, ArrangeConfigError, ArrangeCreateError, ArrangeStore, type ArrangeBatchAction, type ArrangeBatchTarget, type ArrangeBatchResult } from './arrangeStore';
 import { configFingerprint, deviceArrangeTrace } from './arrangeTrace';
 import { ArrangeFeedback } from './arrangeFeedback';
-import { ArrangeBodyEditor } from './arrangeBodyEditor';
+import { ArrangeBodyEditor, ArrangeTitleEditor } from './arrangeBodyEditor';
 import { ArrangeTips, renderArrangeTipsSettings } from './arrangeTips';
 import type { ArrangeComposerDraft } from './publishSettings';
+import { gvkitStyledTextSegments, removeGvkitStyleMarkup, type StyleAction } from './formatting';
 
 export const ARRANGE_VIEW = 'gvkit-arrange';
 const actions: Record<RowAction, { title: string; icon: string }> = {
@@ -26,30 +27,53 @@ const actions: Record<RowAction, { title: string; icon: string }> = {
 	developmentProject: { title: '开发工程', icon: 'folder-code' },
 	specialReminder: { title: '特别提醒', icon: 'bell' },
 };
+const colorActions: { action: StyleAction; title: string; icon: string }[] = [
+	{ action: 'text-blue', title: '蓝色文字', icon: 'gvkit-text-blue' },
+	{ action: 'text-purple', title: '紫色文字', icon: 'gvkit-text-purple' },
+	{ action: 'bg-blue', title: '蓝色背景', icon: 'gvkit-bg-blue' },
+	{ action: 'bg-purple', title: '紫色背景', icon: 'gvkit-bg-purple' },
+	{ action: 'clear', title: '清除 gvkit 标色', icon: 'eraser' },
+];
 function iconButton(parent: HTMLElement, label: string, icon: string, action: (event: MouseEvent) => void): HTMLButtonElement {
 	const button = parent.createEl('button', { cls: 'gvkit-arrange-icon', attr: { type: 'button', 'aria-label': label, title: label } });
 	setIcon(button, icon);
 	button.addEventListener('click', event => { event.stopPropagation(); action(event); });
 	return button;
 }
-/** Measure the native textarea's current caret without changing its selection. */
-function titleCaretRect(input: HTMLTextAreaElement): DOMRect | null {
-	const doc = input.ownerDocument, css = doc.defaultView!.getComputedStyle(input);
-	const mirror = doc.createElement('div'), marker = doc.createElement('span');
-	for (const key of ['box-sizing', 'font-family', 'font-size', 'font-weight', 'font-style', 'line-height',
-		'letter-spacing', 'text-indent', 'text-align', 'white-space', 'overflow-wrap', 'word-break', 'tab-size',
-		'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'border-width', 'border-style'])
-		mirror.style.setProperty(key, css.getPropertyValue(key));
-	const bounds = input.getBoundingClientRect();
-	const head = input.selectionDirection === 'backward' ? input.selectionStart : input.selectionEnd;
-	Object.assign(mirror.style, { position: 'fixed', visibility: 'hidden', pointerEvents: 'none',
-		left: `${bounds.left}px`, top: `${bounds.top - input.scrollTop}px`, width: `${bounds.width}px` });
-	mirror.textContent = input.value.slice(0, head);
-	marker.textContent = input.value.slice(head) || '\u200b';
-	mirror.append(marker); doc.body.append(mirror);
-	const range = doc.createRange(); range.setStart(marker.firstChild!, 0); range.setEnd(marker.firstChild!, 1);
-	const rect = range.getClientRects()[0] ?? null;
-	mirror.remove(); return rect;
+
+function paintStyledTitle(label: HTMLElement, item: Pick<ArrangeItem, 'title' | 'titleMarkup'>, query = ''): void {
+	label.replaceChildren();
+	const source = item.titleMarkup && removeGvkitStyleMarkup(item.titleMarkup).trim() === item.title.trim()
+		? item.titleMarkup : item.title;
+	const segments = gvkitStyledTextSegments(source);
+	const plain = segments.map(segment => segment.text).join('');
+	if (plain !== item.title) { label.textContent = item.title; return; }
+	const matches: { from: number; to: number }[] = [];
+	if (query) {
+		const lower = plain.toLowerCase();
+		for (let from = lower.indexOf(query); from >= 0; from = lower.indexOf(query, from + query.length))
+			matches.push({ from, to: from + query.length });
+	}
+	let offset = 0;
+	for (const segment of segments) {
+		const end = offset + segment.text.length;
+		const boundaries = new Set([offset, end]);
+		for (const match of matches) {
+			if (match.from > offset && match.from < end) boundaries.add(match.from);
+			if (match.to > offset && match.to < end) boundaries.add(match.to);
+		}
+		const points = [...boundaries].sort((a, b) => a - b);
+		for (let index = 0; index + 1 < points.length; index++) {
+			const from = points[index]!, to = points[index + 1]!;
+			const text = segment.text.slice(from - offset, to - offset);
+			const classes = [segment.textColor ? `gvkit-text-${segment.textColor}` : '',
+				segment.backgroundColor ? `gvkit-bg-${segment.backgroundColor}` : '',
+				matches.some(match => from >= match.from && to <= match.to) ? 'gvkit-arrange-match' : ''].filter(Boolean);
+			if (!classes.length) label.append(label.ownerDocument.createTextNode(text));
+			else { const span = label.ownerDocument.createElement('span'); span.className = classes.join(' '); span.textContent = text; label.append(span); }
+		}
+		offset = end;
+	}
 }
 
 type DetailPaneRole = 'current' | 'parent';
@@ -92,7 +116,7 @@ class DetailPane {
 	readonly root: HTMLElement;
 	readonly scroll: HTMLElement;
 	readonly children: HTMLElement;
-	readonly title: HTMLTextAreaElement;
+	readonly title: ArrangeTitleEditor;
 	readonly preview: HTMLElement;
 	readonly error: HTMLElement;
 	readonly role: DetailPaneRole;
@@ -103,6 +127,8 @@ class DetailPane {
 	composing = false;
 	private itemPath: string;
 	private titleRow: HTMLElement;
+	private styleTools: HTMLElement;
+	private styleTarget: 'title' | 'body' | null = null;
 	private completeInput: HTMLInputElement;
 	private date: HTMLButtonElement;
 	private rewards: HTMLElement;
@@ -117,7 +143,7 @@ class DetailPane {
 		this.role = role;
 		this.itemId = item.id;
 		this.itemPath = item.path;
-		this.savedTitle = item.title;
+		this.savedTitle = item.titleMarkup ?? item.title;
 		this.savedBody = item.body;
 		this.root = parent.ownerDocument.createElement('section');
 		this.root.className = `gvkit-arrange-detail-pane is-${role}-pane`;
@@ -164,8 +190,18 @@ class DetailPane {
 			this.completeInput.checked = Boolean(current.completedAt);
 			this.host.complete(this, current, this.completeInput.getBoundingClientRect());
 		};
-		this.title = this.titleRow.createEl('textarea', { cls: 'gvkit-arrange-detail-title', attr: { 'aria-label': '事项完整标题', rows: '1' } });
-		this.title.value = item.title;
+		const titleHost = this.titleRow.createDiv('gvkit-arrange-detail-title-host');
+		this.title = new ArrangeTitleEditor(titleHost, item.titleMarkup ?? item.title, () => {
+			if (this.restoring) return;
+			this.error.hidden = true; this.title.removeAttribute('aria-invalid');
+			this.scheduleSave(); this.host.fitCaret();
+		}, this.host.fitCaret, () => this.syncStyleTools('title'));
+		this.styleTools = this.scroll.createDiv({ cls: 'gvkit-arrange-style-tools', attr: { 'aria-label': '所选文字标色' } });
+		this.styleTools.hidden = true;
+		for (const action of colorActions) {
+			const button = iconButton(this.styleTools, action.title, action.icon, () => this.applyStyle(action.action));
+			button.addEventListener('pointerdown', event => event.preventDefault());
+		}
 		this.error = this.scroll.createDiv({ cls: 'gvkit-arrange-edit-error', attr: { role: 'status', 'aria-live': 'polite' } });
 		this.error.hidden = true;
 		this.preview = this.scroll.createDiv({ cls: 'gvkit-arrange-body', attr: { tabindex: '0', 'aria-label': '编辑事项正文' } });
@@ -180,13 +216,9 @@ class DetailPane {
 		this.preview.onkeydown = event => {
 			if (event.target === this.preview && event.key === 'Enter') { event.preventDefault(); this.body.focus(); }
 		};
-		for (const input of [this.title, this.body.editor.contentDOM]) {
+		for (const input of [this.title.dom, this.body.editor.contentDOM]) {
 			input.addEventListener('compositionstart', () => { this.composing = true; });
 			input.addEventListener('compositionend', () => { this.composing = false; this.scheduleSave(); });
-			if (input === this.title) input.addEventListener('input', () => {
-				this.resizeTitle(); this.error.hidden = true; this.title.removeAttribute('aria-invalid');
-				this.scheduleSave(); this.host.fitCaret();
-			});
 			input.addEventListener('blur', () => { void this.save(); });
 		}
 		this.host.pull(this);
@@ -203,12 +235,24 @@ class DetailPane {
 		}, this.host.fitCaret, () => {
 			const current = this.host.item(this.itemId);
 			if (current) this.host.copy(this, current, true);
-		});
+		}, () => this.syncStyleTools('body'));
 	}
 
 	private resizeTitle(): void {
-		this.title.style.height = '0';
-		this.title.style.height = `${this.title.scrollHeight}px`;
+		this.title.requestMeasure();
+	}
+
+	private syncStyleTools(changed?: 'title' | 'body'): void {
+		const editor = changed === 'title' ? this.title : changed === 'body' ? this.body : null;
+		if (editor?.focused) this.styleTarget = editor.hasSelection ? changed ?? null : null;
+		else if (changed === this.styleTarget && !editor?.hasSelection) this.styleTarget = null;
+		this.styleTools.hidden = this.styleTarget === null;
+	}
+
+	private applyStyle(action: StyleAction): void {
+		const editor = this.styleTarget === 'title' ? this.title : this.styleTarget === 'body' ? this.body : null;
+		if (!editor?.applyStyle(action)) return;
+		this.error.hidden = true; this.scheduleSave(); editor.focus(); this.syncStyleTools(this.styleTarget ?? undefined);
 	}
 
 	private syncParent(item: ArrangeItem): void {
@@ -221,7 +265,7 @@ class DetailPane {
 			setIcon(nav.createSpan({ cls: 'gvkit-arrange-parent-chevron' }), 'chevron-right');
 			this.titleRow.before(nav);
 		}
-		nav.firstElementChild!.textContent = parent.title;
+		paintStyledTitle(nav.firstElementChild as HTMLElement, parent);
 		nav.title = parent.title;
 		nav.onclick = () => this.host.select(parent.id);
 	}
@@ -230,11 +274,12 @@ class DetailPane {
 		if (item.id !== this.itemId || this.destroyed) return;
 		const keep = this.keepEditor();
 		if (!keep) {
-			if (this.title.value !== item.title) this.title.value = item.title;
+			const styledTitle = item.titleMarkup ?? item.title;
+			if (this.title.value !== styledTitle) this.title.value = styledTitle;
 			if (this.body.value !== item.body) {
 				this.restoring = true; this.body.value = item.body; this.restoring = false;
 			}
-			this.savedTitle = item.title; this.savedBody = item.body;
+			this.savedTitle = item.titleMarkup ?? item.title; this.savedBody = item.body;
 		}
 		this.itemPath = item.path;
 		this.resizeTitle();
@@ -283,12 +328,12 @@ class DetailPane {
 	keepEditor(): boolean {
 		const active = this.root.ownerDocument.activeElement;
 		return this.title.value !== this.savedTitle || this.body.value !== this.savedBody || this.composing
-			|| active === this.title || this.preview.contains(active) || this.body.focused;
+			|| this.title.contains(active) || this.preview.contains(active) || this.body.focused;
 	}
 
 	focusRole(target: EventTarget | null): 'title' | 'body' | null {
 		const el = target as HTMLElement | null;
-		if (el === this.title) return 'title';
+		if (this.title.contains(el)) return 'title';
 		if (el && this.body.dom.contains(el)) return 'body';
 		return null;
 	}
@@ -309,7 +354,7 @@ class DetailPane {
 		while (!this.destroyed) {
 			if (this.composing) return false;
 			const title = this.title.value, body = this.body.value;
-			if (!title.trim()) {
+			if (!removeGvkitStyleMarkup(title).trim()) {
 				this.error.textContent = '标题不能为空，请在原处补充标题'; this.error.hidden = false;
 				this.title.setAttribute('aria-invalid', 'true'); return false;
 			}
@@ -332,7 +377,7 @@ class DetailPane {
 			savedTitle: this.savedTitle, savedBody: this.savedBody,
 			titleStart: this.title.selectionStart, titleEnd: this.title.selectionEnd,
 			anchor: this.body.editor.state.selection.main.anchor, head: this.body.editor.state.selection.main.head,
-			focus: active === this.title ? 'title' : this.body.dom.contains(active) ? 'body' : null,
+			focus: this.title.contains(active) ? 'title' : this.body.dom.contains(active) ? 'body' : null,
 			scroll: this.scroll.scrollTop, childrenScroll: this.children.scrollTop, actionsScroll: this.actions.scrollLeft };
 	}
 
@@ -351,13 +396,13 @@ class DetailPane {
 		else if (snapshot.focus === 'body') this.body.editor.focus();
 	}
 
-	syncRoot(): void { this.body.syncRoot(); }
+	syncRoot(): void { this.title.syncRoot(); this.body.syncRoot(); }
 	updateSettings(): void { this.resizeTitle(); this.body.placeholder = this.host.store.state.bodyPlaceholder; }
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		if (this.editTimer !== null) window.clearTimeout(this.editTimer);
-		this.observer.disconnect(); this.body.destroy(); this.root.remove();
+		this.observer.disconnect(); this.title.destroy(); this.body.destroy(); this.root.remove();
 	}
 }
 
@@ -508,8 +553,8 @@ export class ArrangeView extends ItemView {
 				for (const current of this.panes()) { current.scroll.style.removeProperty('padding-top'); current.scroll.style.removeProperty('padding-bottom'); }
 				return;
 			}
-			const title = root.ownerDocument.activeElement === pane.title;
-			const line = title ? parseFloat(win.getComputedStyle(pane.title).lineHeight) : pane.body.editor.defaultLineHeight;
+			const title = pane.title.focused;
+			const line = title ? pane.title.editor.defaultLineHeight : pane.body.editor.defaultLineHeight;
 			const visibleBounds = () => {
 				const bounds = scroll.getBoundingClientRect(), panel = this.detail.getBoundingClientRect();
 				const area = this.area.getBoundingClientRect(), viewport = win.visualViewport;
@@ -529,7 +574,7 @@ export class ArrangeView extends ItemView {
 			// Body editing keeps the title against its toolbar. At the start of
 			// the note, the existing title is the upper context; don't insert blank lines.
 			scroll.style.paddingTop = title ? `${gap}px` : '0px'; scroll.style.paddingBottom = `${gap}px`;
-			const caret = title ? titleCaretRect(pane.title) : pane.body.editor.coordsAtPos(pane.body.editor.state.selection.main.head);
+			const caret = title ? pane.title.coordsAtCaret() : pane.body.editor.coordsAtPos(pane.body.editor.state.selection.main.head);
 			if (!caret) return;
 			bounds = visibleBounds();
 			const available = Math.max(0, (bounds.bottom - bounds.top - (caret.bottom - caret.top)) / 2);
@@ -1000,7 +1045,7 @@ export class ArrangeView extends ItemView {
 		let timer: number | null = null;
 		const smallEditor = (target: EventTarget | null): boolean => {
 			const el = target as HTMLElement | null;
-			return Boolean(el && root.contains(el) && el.matches?.('textarea,input:not([type="checkbox"]),.gvkit-arrange-inline-body .cm-content')
+			return Boolean(el && root.contains(el) && el.matches?.('textarea,input:not([type="checkbox"]),.gvkit-arrange-inline-body .cm-content,.gvkit-arrange-detail-title .cm-content')
 				&& parseFloat(window.getComputedStyle(el).fontSize) < 16);
 		};
 		const restore = () => {
@@ -1267,7 +1312,7 @@ export class ArrangeView extends ItemView {
 				const copyItems=this.multiFromChildren&&this.selected
 					?[...new Map([...this.directChildren(this.selected),...items].map(item=>[item.id,item])).values()].filter(item=>this.multi.has(item.id))
 					:items;
-				const text=copyItems.map(item=>this.paneForItem(item.id)?.title.value??item.title).join('\n');
+				const text=copyItems.map(item=>removeGvkitStyleMarkup(this.paneForItem(item.id)?.title.value ?? item.title)).join('\n');
 				await navigator.clipboard.writeText(text);this.multiReceipt=null;this.multiFeedback(`已复制${items.length}项标题`);
 			}catch{this.multiFeedback('复制失败，请重试',true);}return;
 		}
@@ -1433,17 +1478,9 @@ export class ArrangeView extends ItemView {
 	private directChildren(id: string): ArrangeItem[] {
 		return this.store.directChildren(id);
 	}
-	private paintTitle(label: HTMLElement, title: string, searchable: boolean): void {
+	private paintTitle(label: HTMLElement, item: ArrangeItem, searchable: boolean): void {
 		const query = searchable && this.searchOpen ? this.searchInput.value.trim().toLowerCase() : '';
-		if (!query) { label.textContent = title; return; }
-		const lower = title.toLowerCase();
-		let cursor = 0, index = lower.indexOf(query);
-		while (index >= 0) {
-			label.append(document.createTextNode(title.slice(cursor, index)));
-			label.createSpan({ cls: 'gvkit-arrange-match', text: title.slice(index, index + query.length) });
-			cursor = index + query.length; index = lower.indexOf(query, cursor);
-		}
-		label.append(document.createTextNode(title.slice(cursor)));
+		paintStyledTitle(label, item, query);
 	}
 	private setFilter(filter: typeof this.filter): void {
 		if (this.choosingParent || this.busy && this.multi.size > 0) return;
@@ -1515,7 +1552,7 @@ export class ArrangeView extends ItemView {
 			const invalid = this.choosingParent.targets ? this.choosingParent.targets.some(target=>!validParent(this.store.items,target.id,targetParent)) : this.choosingParent.id !== null && !validParent(this.store.items, this.choosingParent.id, targetParent);
 			row.toggleClass('is-invalid-parent', invalid);
 			const label = row.createEl('button', { cls: 'gvkit-arrange-title', attr: { 'aria-disabled': String(invalid) } });
-			this.paintTitle(label, item.title, true);
+			this.paintTitle(label, item, true);
 			label.onclick = () => { void this.chooseParent(item.id); };
 			return;
 		}
@@ -1527,7 +1564,7 @@ export class ArrangeView extends ItemView {
 			void this.toggleComplete(item.id, complete.getBoundingClientRect());
 		};
 		const label = row.createEl('button', { cls: 'gvkit-arrange-title', attr: { title: item.title } });
-		this.paintTitle(label, item.title, source === 'main');
+		this.paintTitle(label, item, source === 'main');
 		if (dailyGoal && item.completedAt && dayKey(new Date(item.completedAt), this.store.state.timezone) === this.today) {
 			label.textContent = '已达成今天特产产出基础目标！很棒！';
 			label.addClass('gvkit-arrange-goal-achieved');
@@ -1883,7 +1920,7 @@ export class ArrangeView extends ItemView {
 		});
 	}
 	private async copyItem(item: ArrangeItem, includeBody = false, pane = this.paneForItem(item.id)): Promise<void> {
-		const title = pane?.title.value ?? item.title, body = pane?.body.value ?? item.body;
+		const title = removeGvkitStyleMarkup(pane?.title.value ?? item.title), body = pane?.body.value ?? item.body;
 		try {
 			await navigator.clipboard.writeText(includeBody ? `${title}\n\n${body}` : title);
 			new Notice(includeBody ? '已复制标题及附注' : '已复制标题');

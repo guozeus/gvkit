@@ -7,6 +7,7 @@ import { App, getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder } fro
 import { createGvid, isUuidV7 } from './fileIdCore';
 import { ArrangeTrace, configFingerprint } from './arrangeTrace';
 import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
+import { removeGvkitStyleMarkup } from './formatting';
 
 export const ARRANGE_STATE_PATH = 'settings/gvkit/arrange.md';
 const TODO = '安排/待执行';
@@ -43,6 +44,8 @@ function unconfirmedReturnedId(goal: ArrangeState['dailyGoal']): boolean {
 const copyState = (state: ArrangeState): ArrangeState => JSON.parse(JSON.stringify(state));
 const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const baseIdentity = (item: ArrangeItem): string => item.occurrenceOf ?? item.id;
+const titleMarkup = (title: string, markup: unknown): string =>
+	typeof markup === 'string' && removeGvkitStyleMarkup(markup).trim() === title.trim() ? markup : title;
 const occurrenceIdentity = (item: ArrangeItem): string => item.occurrenceId ?? item.repeatInstance ?? item.id;
 function validateConfig(fields: Record<string, unknown>): void {
 	if (fields.gvkit_arrange_state !== 1 || !Array.isArray(fields.order) || !fields.order.every(id => typeof id === 'string')
@@ -333,7 +336,7 @@ export class ArrangeStore {
 				rewards.push({path:file.path, id:occurrence.id, completedAt:occurrence.completed_at, points:occurrence.reward_awarded ?? 0});
 				if (occurrence.archived) { archivedCompletions.push({path:file.path, completedAt:occurrence.completed_at}); continue; }
 				items.push({id:occurrence === last ? fields.gvid : occurrence.id, path:file.path,
-					title:occurrence.title, body:occurrence.body, parent:occurrence.parent, date:occurrence.date,
+					title:occurrence.title, titleMarkup:titleMarkup(occurrence.title, occurrence.title_markup), body:occurrence.body, parent:occurrence.parent, date:occurrence.date,
 					completedAt:occurrence.completed_at, rewardPoints:occurrence.reward_points, pinned:false,
 					occurrenceOf:fields.gvid, occurrenceId:occurrence.id});
 			}
@@ -341,7 +344,8 @@ export class ArrangeStore {
 			items.push({ id: fields.gvid, path: file.path, repeat: rule,
 				repeatInstance:typeof fields.repeat_instance === 'string' ? fields.repeat_instance : undefined,
 				reopened:Array.isArray(fields.repeat_reopened) && fields.repeat_reopened.length > 0,
-				title: typeof fields.title === 'string' ? fields.title : file.basename, body,
+				title: typeof fields.title === 'string' ? fields.title : file.basename,
+				titleMarkup: titleMarkup(typeof fields.title === 'string' ? fields.title : file.basename, fields.title_markup), body,
 				parent: typeof fields.parent === 'string' ? fields.parent : null,
 				date: typeof fields.date === 'string' ? fields.date : null,
 				completedAt: typeof fields.completed_at === 'string' ? fields.completed_at : null,
@@ -632,6 +636,7 @@ export class ArrangeStore {
 		for (const key of ['parent', 'completed_at', 'date'] as const) if (fields[key] != null && typeof fields[key] !== 'string') throw Error('事项属性类型错误');
 		if (fields.completed_at && !Number.isFinite(Date.parse(String(fields.completed_at)))) throw Error('完成时间无效');
 		if (fields.date && !validDate(fields.date)) throw Error('事项日期无效');
+		if (fields.title_markup !== undefined && typeof fields.title_markup !== 'string') throw Error('事项标题标色无效');
 		for (const key of ['repeat_history', 'repeat_reopened'] as const) {
 			const records = fields[key]; if (records === undefined) continue;
 			if (!Array.isArray(records)) throw Error('重复记录无效');
@@ -640,6 +645,7 @@ export class ArrangeStore {
 				if (!value || typeof value !== 'object' || typeof value.id !== 'string' || ids.has(value.id)
 					|| typeof value.completed_at !== 'string' || !Number.isFinite(Date.parse(value.completed_at))
 					|| typeof value.title !== 'string' || typeof value.body !== 'string'
+					|| (value.title_markup !== undefined && typeof value.title_markup !== 'string')
 					|| (value.parent !== null && typeof value.parent !== 'string')
 					|| (value.date !== null && !validDate(value.date))
 					|| (value.reward_awarded !== undefined && (typeof value.reward_awarded !== 'number' || !Number.isFinite(value.reward_awarded)))) throw Error('重复记录不完整');
@@ -711,7 +717,7 @@ export class ArrangeStore {
 			}
 			const reopened = (current.fields.repeat_reopened as RepeatCompletion[] | undefined)?.find(value => value.id === current.fields.repeat_instance);
 			if (reopened) {
-				for (const key of ['title', 'parent'] as const) if (key in changes) Object.assign(reopened, {[key]:changes[key]});
+				for (const key of ['title', 'title_markup', 'parent'] as const) if (key in changes) Object.assign(reopened, {[key]:changes[key]});
 				if (body !== undefined) reopened.body = body;
 			}
 			return markdown({ ...current.fields, ...changes }, body ?? current.body);
@@ -788,12 +794,14 @@ export class ArrangeStore {
 			return id;
 		});
 	}
-	edit(id: string, title: string, body: string, parent: string | null): Promise<void> {
+	edit(id: string, styledTitle: string, body: string, parent: string | null): Promise<void> {
 		return this.serial('edit', async () => {
+			const titleMarkup = styledTitle.trim();
+			const title = removeGvkitStyleMarkup(titleMarkup).trim();
 			if (!title.trim()) throw Error('标题不能为空');
 			parent=this.items.find(value=>value.id===parent)?.occurrenceOf ?? parent;
 			if (!validParent(this.items, id, parent)) throw Error('不能将自己或自己的下级设为上级');
-			await this.patch(id, { title: title.trim(), parent }, body);
+			await this.patch(id, { title, title_markup: titleMarkup, parent }, body);
 			await this.load();
 		});
 	}
@@ -889,8 +897,9 @@ export class ArrangeStore {
 				const rule = repeatRule(fields.repeat);
 				const prior = reopened.shift();
 				const completedAt = new Date().toISOString();
+				const styled = prior?.title_markup ?? (typeof fields.title_markup === 'string' ? fields.title_markup : undefined);
 				const occurrence: RepeatCompletion = {id:prior?.id ?? (typeof fields.repeat_instance === 'string' ? fields.repeat_instance : createGvid()), date:item.date,
-					title:prior?.title ?? String(fields.title ?? item.title), body:prior?.body ?? body, parent:prior ? prior.parent : (typeof fields.parent === 'string' ? fields.parent : null), completed_at:completedAt,
+					title:prior?.title ?? String(fields.title ?? item.title), ...(styled ? { title_markup: styled } : {}), body:prior?.body ?? body, parent:prior ? prior.parent : (typeof fields.parent === 'string' ? fields.parent : null), completed_at:completedAt,
 					reward_points:prior?.reward_points ?? rewardValue(fields.reward_points), reward_awarded:prior?.reward_awarded ?? rewardValue(fields.reward_points)};
 				if (history.some(value => value.id === occurrence.id)) throw Error('这次完成已存在，请刷新后检查完成记录');
 				history.push(occurrence);

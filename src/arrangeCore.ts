@@ -4,6 +4,7 @@ export interface ArrangeItem {
 	id: string;
 	path: string;
 	title: string;
+	titleMarkup?: string;
 	body: string;
 	parent: string | null;
 	date: string | null;

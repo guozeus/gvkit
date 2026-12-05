@@ -246,6 +246,15 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange-detail-title-row { position: relative; min-width: 0; border-radius: 6px; margin: 6px 0 10px; }
 .gvkit-arrange-detail-title-row > input[type="checkbox"] { position: absolute; top: 2px; left: 0; z-index: 1; width: var(--gvkit-arrange-detail-checkbox, 21px); height: var(--gvkit-arrange-detail-checkbox, 21px); margin: 0; }
 .gvkit-arrange .gvkit-arrange-detail-title { min-width: 0; margin: 0; min-height: 1.4em; line-height: 1.4; font-size: var(--gvkit-arrange-detail-font, 18px); font-weight: 600; text-decoration: none; text-indent: calc(var(--gvkit-arrange-detail-checkbox, 21px) + 8px); }
+.gvkit-arrange .gvkit-arrange-detail-title-host { min-width: 0; }
+.gvkit-arrange .gvkit-arrange-detail-title .cm-scroller { font: inherit; overflow: visible; }
+.gvkit-arrange .gvkit-arrange-detail-title .cm-content { min-height: 1.4em; padding: 0; caret-color: var(--text-normal); }
+.gvkit-arrange .gvkit-arrange-detail-title .cm-line { padding: 0; }
+.gvkit-arrange .gvkit-arrange-detail-title.cm-focused { outline: none; }
+.gvkit-arrange-style-tools { display: flex; align-items: center; gap: 2px; width: max-content; max-width: 100%; margin: -4px 0 6px; padding: 2px; overflow-x: auto; border-radius: 6px; background: var(--background-secondary); }
+.gvkit-arrange-style-tools[hidden] { display: none; }
+.gvkit-arrange .gvkit-arrange-style-tools .gvkit-arrange-icon { display: flex; align-items: center; justify-content: center; width: 32px; min-width: 32px; min-height: 32px; padding: 6px; border: 0; box-shadow: none; background: transparent; touch-action: manipulation; }
+.gvkit-arrange .gvkit-arrange-style-tools .gvkit-arrange-icon svg { width: 18px; height: 18px; }
 .gvkit-arrange .gvkit-arrange-inline-body { margin: 0; min-height: calc(var(--gvkit-arrange-body-rows, 3) * 1.6em); font-size: var(--gvkit-arrange-body-font, 16px); line-height: 1.6; }
 .gvkit-arrange .gvkit-arrange-inline-body .cm-scroller { font: inherit; overflow: visible; min-height: inherit; }
 .gvkit-arrange .gvkit-arrange-inline-body .cm-content { padding: 0; min-height: inherit; caret-color: var(--text-normal); }

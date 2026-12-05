@@ -13,6 +13,7 @@ export interface RepeatCompletion {
  date: string | null;
  completed_at: string;
  title: string;
+ title_markup?: string;
  body: string;
  parent: string | null;
  reward_points: number;

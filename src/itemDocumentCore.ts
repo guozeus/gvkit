@@ -1,6 +1,7 @@
 import type { ArrangeItem } from './arrangeCore';
 import type { MarkdownPostProcessorContext } from 'obsidian';
 import { parser, GFM, type MarkdownExtension } from '@lezer/markdown';
+import { escapeGvkitStyledMarkdown, removeGvkitStyleMarkup } from './formatting';
 
 export const ITEM_DOCUMENT_ROOT = 'gvkit_item_document';
 export const ITEM_DOCUMENT_BLUE = 'gvkit_item_document_completed';
@@ -155,13 +156,17 @@ export function renderItemDocument(root: ArrangeItem, children: (id: string) => 
 	const lines: string[] = [];
 	const completed: LineRange[] = [];
 	const seen = new Set<string>();
-	const escapeTitle = (title: string) => title.replace(/\r?\n/g, ' ').replace(/[\\`*_{}\[\]<>#]/g, '\\$&');
+	const escapeTitle = (item: ArrangeItem) => {
+		const source = item.titleMarkup && removeGvkitStyleMarkup(item.titleMarkup).trim() === item.title.trim()
+			? item.titleMarkup : item.title;
+		return escapeGvkitStyledMarkdown(source);
+	};
 	const visit = (item: ArrangeItem, depth: number): void => {
 		if (seen.has(item.id) || !ready(item.id)) throw Error('事项层级或原件待确认，请待同步后重试');
 		seen.add(item.id);
 		const start = lines.length;
-		if (depth === 0) lines.push('###### ' + escapeTitle(item.title), '');
-		else lines.push('  '.repeat(depth - 1) + '- ' + escapeTitle(item.title), '');
+		if (depth === 0) lines.push('###### ' + escapeTitle(item), '');
+		else lines.push('  '.repeat(depth - 1) + '- ' + escapeTitle(item), '');
 		// Treat each nonempty note line as an item under its owning arrangement.
 		const body = (item.id === root.id ? item.body.split(/\r?\n/).filter(line => line !== link).join('\n').replace(/\n+$/, '') : item.body)
 			.replace(/\r\n/g, '\n');

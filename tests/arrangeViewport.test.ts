@@ -198,17 +198,17 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 		// Model the native focus scroll racing the first keyboard/host reflow.
 		store.items.push({ id: 'focus-item', title: '首次标题', body: '正文', parent: null, date: null, completedAt: null, pinned: false });
 		await view.select('focus-item');
-		const title = root.querySelector<HTMLTextAreaElement>('.gvkit-arrange-detail-title')!;
+		const title = view.currentPane.title;
 		const scroller = root.querySelector<HTMLElement>('.gvkit-arrange-detail-scroll')!;
 		scroller.scrollTop = 0;
-		title.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+		title.dom.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
 		scroller.scrollTop = 120; // Native first-focus scroll used the pre-keyboard panel.
 		title.focus(); title.setSelectionRange(2, 2);
 		notifyResize();
 		assert.equal(root.classList.contains('gvkit-arrange-composer-keyboard'), false);
 		assert.equal(root.classList.contains('gvkit-arrange-detail-keyboard'), true, 'detail editing expands while keyboard occupies space');
 		assert.equal(title.selectionStart, 2, 'native caret placement survives');
-		title.dispatchEvent(new window.Event('touchmove', { bubbles: true })); scroller.scrollTop = 60;
+		title.dom.dispatchEvent(new window.Event('touchmove', { bubbles: true })); scroller.scrollTop = 60;
 		notifyResize();
 		assert.equal(title.selectionStart, 2, 'fitting never rewrites the native caret');
 		title.blur();

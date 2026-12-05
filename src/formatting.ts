@@ -156,6 +156,12 @@ interface SourceStyleRange {
 	fullTo: number;
 }
 
+export interface GvkitStyledTextSegment {
+	text: string;
+	textColor?: GvkitColor;
+	backgroundColor?: GvkitColor;
+}
+
 function collectSourceStyleRanges(source: string): SourceStyleRange[] {
 	const ranges: SourceStyleRange[] = [];
 
@@ -212,6 +218,51 @@ function collectSourceStyleRanges(source: string): SourceStyleRange[] {
 	}
 
 	return ranges;
+}
+
+/** Convert gvkit's lightweight source markup into visible styled runs. */
+export function gvkitStyledTextSegments(source: string): GvkitStyledTextSegment[] {
+	const ranges = collectSourceStyleRanges(source);
+	const delimiters = ranges.flatMap(range => [
+		{ from: range.fullFrom, to: range.contentFrom },
+		{ from: range.contentTo, to: range.fullTo },
+	]).sort((a, b) => a.from - b.from || b.to - a.to);
+	const containing = (offset: number, kind: SourceStyleRange['kind']): SourceStyleRange | undefined => ranges
+		.filter(range => range.kind === kind && offset >= range.contentFrom && offset < range.contentTo)
+		.sort((a, b) => (a.contentTo - a.contentFrom) - (b.contentTo - b.contentFrom))[0];
+	const segments: GvkitStyledTextSegment[] = [];
+	let offset = 0;
+	while (offset < source.length) {
+		const delimiter = delimiters.find(value => offset >= value.from && offset < value.to);
+		if (delimiter) { offset = delimiter.to; continue; }
+		const point = source.codePointAt(offset)!;
+		const text = String.fromCodePoint(point);
+		const textColor = containing(offset, 'text')?.color;
+		const backgroundColor = containing(offset, 'bg')?.color;
+		const previous = segments.at(-1);
+		if (previous && previous.textColor === textColor && previous.backgroundColor === backgroundColor) previous.text += text;
+		else segments.push({ text, ...(textColor ? { textColor } : {}), ...(backgroundColor ? { backgroundColor } : {}) });
+		offset += text.length;
+	}
+	const plain = removeGvkitStyleMarkup(source);
+	return segments.map(segment => segment.text).join('') === plain ? segments : [{ text: plain }];
+}
+
+/** Escape ordinary title text for Markdown while retaining only complete gvkit color delimiters. */
+export function escapeGvkitStyledMarkdown(source: string): string {
+	const escape = (text: string) => text.replace(/\r?\n/g, ' ').replace(/[\\`*_{}\[\]<>#]/g, '\\$&');
+	const tokens = collectSourceStyleRanges(source).flatMap(range => [
+		{ from: range.fullFrom, to: range.contentFrom, text: range.open },
+		{ from: range.contentTo, to: range.fullTo, text: range.close },
+	]).sort((a, b) => a.from - b.from || b.to - a.to);
+	let result = '', cursor = 0;
+	for (const token of tokens) {
+		if (token.from < cursor) continue;
+		result += escape(source.slice(cursor, token.from)) + token.text;
+		cursor = token.to;
+	}
+	result += escape(source.slice(cursor));
+	return result;
 }
 
 function findEnclosingRange(

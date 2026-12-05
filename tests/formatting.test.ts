@@ -4,9 +4,27 @@ import test from 'node:test';
 import {
 	applyGvkitStyleMarkup,
 	applyStyleToSourceSelection,
+	escapeGvkitStyledMarkdown,
+	gvkitStyledTextSegments,
 	removeGvkitStyleMarkup,
 	toggleBoldInSourceSelection,
 } from '../src/formatting.ts';
+
+test('styled title segments hide delimiters and retain independent text/background layers', () => {
+	assert.deepEqual(gvkitStyledTextSegments('甲~={gv-blue}蓝~={gv-bg-purple}叠加=bg~=~乙'), [
+		{ text: '甲' },
+		{ text: '蓝', textColor: 'blue' },
+		{ text: '叠加', textColor: 'blue', backgroundColor: 'purple' },
+		{ text: '乙' },
+	]);
+});
+
+test('mapped title keeps complete color delimiters while escaping ordinary Markdown', () => {
+	assert.equal(
+		escapeGvkitStyledMarkdown('# ~={gv-blue}标题_[一]=~'),
+		'\\# ~={gv-blue}标题\\_\\[一\\]=~',
+	);
+});
 
 test('applies blue text with non-HTML gvkit syntax', () => {
 	assert.equal(applyGvkitStyleMarkup('重要结论', 'text-blue'), '~={gv-blue}重要结论=~');

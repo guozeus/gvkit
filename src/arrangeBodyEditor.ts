@@ -1,4 +1,4 @@
-import { isColorDelimiterStrike } from './formatting';
+import { applyStyleToSourceSelection, isColorDelimiterStrike, type StyleAction } from './formatting';
 import { EditorState, StateField, type Range } from '@codemirror/state';
 import { Decoration, EditorView, keymap, placeholder, WidgetType, type DecorationSet } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
@@ -80,6 +80,62 @@ const colors = StateField.define<DecorationSet>({
 		filter: (_from, _to, value) => !value.spec.class,
 	}))],
 });
+
+function applySelectedStyle(editor: EditorView, action: StyleAction): boolean {
+	const selection = editor.state.selection.main;
+	if (selection.empty) return false;
+	const source = editor.state.doc.toString();
+	const result = applyStyleToSourceSelection(source, selection.from, selection.to, action);
+	if (result.source === source) return false;
+	editor.dispatch({
+		changes: { from: 0, to: source.length, insert: result.source },
+		selection: { anchor: result.selectionFrom, head: result.selectionTo },
+	});
+	return true;
+}
+
+/** Compact color-only editor for an Arrange title; source delimiters stay hidden. */
+export class ArrangeTitleEditor {
+	readonly editor: EditorView;
+	readonly dom: HTMLElement;
+	constructor(parent: HTMLElement, value: string, changed: () => void, caretChanged: () => void, selectionChanged: () => void) {
+		this.editor = new EditorView({ parent, state: EditorState.create({ doc: value, extensions: [
+			history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, colors,
+			EditorView.editorAttributes.of({ class: 'gvkit-arrange-detail-title' }),
+			EditorView.contentAttributes.of({ 'aria-label': '事项完整标题', 'aria-multiline': 'true' }),
+			EditorView.updateListener.of(update => {
+				if (update.docChanged) changed();
+				if (update.docChanged || update.selectionSet || update.focusChanged || update.geometryChanged) caretChanged();
+				if (update.docChanged || update.selectionSet || update.focusChanged) selectionChanged();
+			}),
+		] }) });
+		this.dom = this.editor.dom;
+	}
+	get value(): string { return this.editor.state.doc.toString(); }
+	set value(value: string) {
+		if (value === this.value) return;
+		this.editor.dispatch({ changes: { from: 0, to: this.editor.state.doc.length, insert: value } });
+	}
+	get selectionStart(): number { return this.editor.state.selection.main.from; }
+	get selectionEnd(): number { return this.editor.state.selection.main.to; }
+	get focused(): boolean { return this.editor.hasFocus; }
+	get hasSelection(): boolean { return !this.editor.state.selection.main.empty; }
+	setSelectionRange(from: number, to: number): void { this.editor.dispatch({ selection: { anchor: from, head: to } }); }
+	applyStyle(action: StyleAction): boolean { return applySelectedStyle(this.editor, action); }
+	focus(): void { this.editor.focus(); }
+	blur(): void { this.editor.contentDOM.blur(); }
+	dispatchEvent(event: Event): boolean { return this.dom.dispatchEvent(event); }
+	addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void {
+		this.dom.addEventListener(type, listener, options);
+	}
+	setAttribute(name: string, value: string): void { this.dom.setAttribute(name, value); }
+	removeAttribute(name: string): void { this.dom.removeAttribute(name); }
+	contains(target: Node | null): boolean { return this.dom.contains(target); }
+	coordsAtCaret(): ReturnType<EditorView['coordsAtPos']> { return this.editor.coordsAtPos(this.editor.state.selection.main.head); }
+	requestMeasure(): void { this.editor.requestMeasure(); }
+	syncRoot(): void { this.editor.setRoot(this.dom.getRootNode() as Document | ShadowRoot); }
+	destroy(): void { this.editor.destroy(); }
+}
 
 class Rendered extends WidgetType {
 	constructor(private source: string, private app: App, private path: string, private component: Component) { super(); }
@@ -248,7 +304,7 @@ export class ArrangeBodyEditor {
 	readonly editor: EditorView;
 	readonly dom: HTMLElement;
 	private hint: string;
-	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, copy?: () => void) {
+	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, copy?: () => void, selectionChanged: () => void = () => {}) {
 		this.hint = hint;
 		const parsed = StateField.define<DecorationSet>({
 			create: state => parsedDocument(state, app, path, component, copy),
@@ -269,6 +325,7 @@ export class ArrangeBodyEditor {
 			EditorView.updateListener.of(update => {
 				if (update.docChanged) changed();
 				if (update.docChanged || update.selectionSet || update.focusChanged || update.geometryChanged) caretChanged();
+				if (update.docChanged || update.selectionSet || update.focusChanged) selectionChanged();
 			}),
 			EditorView.domEventHandlers({ click: (event, view) => {
 				const link = (event.target as HTMLElement).closest('a');
@@ -293,6 +350,8 @@ export class ArrangeBodyEditor {
 		if (hint) hint.textContent = value;
 	}
 	get focused(): boolean { return this.editor.hasFocus; }
+	get hasSelection(): boolean { return !this.editor.state.selection.main.empty; }
+	applyStyle(action: StyleAction): boolean { return applySelectedStyle(this.editor, action); }
 	syncRoot(): void { this.editor.setRoot(this.dom.getRootNode() as Document | ShadowRoot); }
 	focus(offset = 0): void {
 		let anchor = Math.max(0, Math.min(offset, this.editor.state.doc.length)), previous: number;
