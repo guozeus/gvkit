@@ -1611,8 +1611,10 @@ export class ArrangeView extends ItemView {
 			let lastX = x, lastY = y;
 			const pressedBounds = row.getBoundingClientRect();
 			let preview: HTMLElement | null = null;
+			const canDrag = () => Boolean(row.parentElement && !this.busy && !inMulti && !item.pinned && !item.completedAt
+				&& !row.classList.contains('gvkit-arrange-daily-goal'));
 			const beginDrag = () => {
-				if (!row.parentElement || this.busy || inMulti || item.pinned || item.completedAt || row.classList.contains('gvkit-arrange-daily-goal')) return;
+				if (!canDrag()) return;
 				// Keep the source in layout. A viewport preview cannot extend the
 				// list's scroll range or drift when edge scrolling moves the source.
 				preview = this.contentEl.cloneNode(false) as HTMLElement;
@@ -1716,7 +1718,12 @@ export class ArrangeView extends ItemView {
 				}
 			};
 			const extraTouch = (e: TouchEvent) => { if (e.touches.length !== 1) cancel(); };
-			const touchMove = (e: TouchEvent) => { const p = e.touches[0]; if (p && e.touches.length === 1) move(p.clientX, p.clientY, e); else cancel(); };
+			const touchMove = (e: TouchEvent) => {
+				// Once the stationary hold owns this gesture, stop the nested list
+				// from claiming its first move before the drag threshold is crossed.
+				if (held && canDrag()) e.preventDefault();
+				const p = e.touches[0]; if (p && e.touches.length === 1) move(p.clientX, p.clientY, e); else cancel();
+			};
 			const touchEnd = (e: TouchEvent) => { const p = e.changedTouches[0]; if (p) { lastX = p.clientX; lastY = p.clientY; } end(e); };
 			const mouseMove = (e: PointerEvent) => move(e.clientX, e.clientY, e);
 			const mouseEnd = (e: PointerEvent) => { lastX = e.clientX; lastY = e.clientY; end(e); };
