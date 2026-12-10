@@ -35,7 +35,7 @@ const colorActions: { action: StyleAction; title: string; icon: string }[] = [
 	{ action: 'clear', title: '清除 gvkit 标色', icon: 'eraser' },
 ];
 function iconButton(parent: HTMLElement, label: string, icon: string, action: (event: MouseEvent) => void): HTMLButtonElement {
-	const button = parent.createEl('button', { cls: 'gvkit-arrange-icon', attr: { type: 'button', 'aria-label': label, title: label } });
+	const button = parent.createEl('button', { cls: 'gvkit-arrange-icon', attr: { type: 'button', 'aria-label': label } });
 	setIcon(button, icon);
 	button.addEventListener('click', event => { event.stopPropagation(); action(event); });
 	return button;

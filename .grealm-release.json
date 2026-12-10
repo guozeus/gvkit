@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "type": "github-release",
+  "repo": "guozeus/gvkit",
+  "branch": "master",
+  "fetch_remote": "origin",
+  "publish_url": "https://github.com/guozeus/gvkit.git",
+  "version_file": "manifest.json",
+  "version_key": "version",
+  "tag_template": "{version}",
+  "title_template": "GVKit {version}",
+  "checks": [],
+  "build": [["npm", "run", "build"]],
+  "assets": ["main.js", "manifest.json", "styles.css"],
+  "latest": true,
+  "public": true
+}

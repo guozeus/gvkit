@@ -115,7 +115,10 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		pane.title.setSelectionRange(coloredTitle.indexOf('标题'), coloredTitle.indexOf('标题') + 2);
 		let tools = pane.root.querySelector<HTMLElement>('.gvkit-arrange-style-tools')!;
 		assert.equal(tools.hidden, false);
-		tools.querySelector<HTMLButtonElement>('[aria-label="紫色背景"]')!.click();
+		const purpleBackground = tools.querySelector<HTMLButtonElement>('[aria-label="紫色背景"]')!;
+		assert.equal(purpleBackground.hasAttribute('title'), false,
+			'Obsidian aria-label tooltip must not be duplicated by a native title tooltip');
+		purpleBackground.click();
 		await pane.save();
 		assert.equal(store.items.find((item: any) => item.id === id).title, '标色标题');
 		assert.match(store.items.find((item: any) => item.id === id).titleMarkup, /gv-bg-purple/u);
