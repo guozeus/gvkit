@@ -1913,10 +1913,7 @@ export class ArrangeView extends ItemView {
 		if (!(await this.preflightPaneTransition(targetCurrent, targetParent))) return;
 		await this.run(async () => {
 			await this.store.archive(item.id);
-			if (this.selected === item.id) {
-				this.selected = null; this.full = false;
-				this.detail.style.height = ''; this.detail.style.maxHeight = '';
-			}
+			if (this.selected === item.id) this.selected = null;
 		});
 	}
 	private async copyItem(item: ArrangeItem, includeBody = false, pane = this.paneForItem(item.id)): Promise<void> {
@@ -2036,12 +2033,6 @@ export class ArrangeView extends ItemView {
 		const targetParent = this.expectedParentId(id);
 		if (!(await this.preflightPaneTransition(id, targetParent))) return;
 		this.selected = id;
-		const keepFull = fromCurrentChildren && Platform.isMobileApp && this.full;
-		if (!keepFull) {
-			this.full = false;
-			this.detail.style.height = '';
-			this.detail.style.maxHeight = '';
-		}
 		this.paintLists(); await this.refreshPanes(false);
 		if (fromCurrentChildren && !Platform.isMobileApp && id) this.reveal(id, this.list);
 	}
@@ -2122,7 +2113,7 @@ export class ArrangeView extends ItemView {
 	}
 	private async refreshPanes(preflight: boolean): Promise<boolean> {
 		const opened: DetailPane[] = [];
-		let current = this.selected ? this.store.items.find(item => item.id === this.selected) : undefined;
+		const current = this.selected ? this.store.items.find(item => item.id === this.selected) : undefined;
 		const currentId = current?.id ?? null;
 		const parentId = this.expectedParentId(currentId);
 		if (preflight && !(await this.preflightPaneTransition(currentId, parentId))) return false;
@@ -2130,7 +2121,12 @@ export class ArrangeView extends ItemView {
 			|| (this.parentPane?.itemId ?? null) !== parentId) this.cancelResize?.();
 		if (this.currentPane && this.currentPane.itemId !== currentId) { this.currentPane.destroy(); this.currentPane = null; }
 		if (this.parentPane && this.parentPane.itemId !== parentId) { this.parentPane.destroy(); this.parentPane = null; }
-		if (!current) { this.selected = null; current = undefined; }
+		if (!current) {
+			this.selected = null;
+			this.full = false;
+			this.detail.style.height = '';
+			this.detail.style.maxHeight = '';
+		}
 		const parent = parentId ? this.store.items.find(item => item.id === parentId) : undefined;
 		const host = this.paneHost();
 		if (parent) {

@@ -214,13 +214,23 @@ test('list drag preview follows the viewport while ordinary gestures and reminde
 			await new Promise(resolve => setTimeout(resolve, 0));
 			assert.equal(view.currentPane.itemId, id);
 		};
-		const assertPanel = (full: boolean) => {
-			assert.equal(view.detail.classList.contains('is-full'), full);
-			assert.equal(view.detail.style.height, full ? '100%' : '');
-			assert.equal(view.detail.style.maxHeight, full ? '100%' : '');
+		const clickParent = async (id: string) => {
+			view.currentPane.root.querySelector('.gvkit-arrange-parent-name').click();
+			await new Promise(resolve => setTimeout(resolve, 0));
+			assert.equal(view.currentPane.itemId, id);
 		};
-		view.area.getBoundingClientRect = () => ({ height: 600 });
-		view.detail.getBoundingClientRect = () => ({ height: view.full ? 600 : 300 });
+		const assertPanel = (height: string) => {
+			assert.equal(view.detail.hidden, false);
+			assert.equal(view.detail.style.height, height);
+			assert.equal(view.detail.style.maxHeight, height ? '100%' : '');
+			assert.equal(view.detail.classList.contains('is-full'), height === '100%');
+		};
+		const available = 600;
+		view.area.getBoundingClientRect = () => ({ height: available });
+		view.detail.getBoundingClientRect = () => {
+			const height = view.detail.style.height;
+			return { height: height === '100%' ? available : height ? parseFloat(height) : available * 0.48 };
+		};
 		const grip = view.detailGrip;
 		grip.setPointerCapture = () => {};
 		const dragGrip = (from: number, to: number) => {
@@ -229,26 +239,44 @@ test('list drag preview follows the viewport while ordinary gestures and reminde
 			pointer(grip, 'pointerup', 30, to);
 		};
 		await clickRow(view.list, parent);
+		const navigateFamily = async (height: string) => {
+			assertPanel(height);
+			await clickRow(view.currentPane.children, first);
+			assertPanel(height);
+			await clickRow(view.currentPane.children, grandchild);
+			assertPanel(height);
+			await clickParent(first);
+			assertPanel(height);
+			await clickParent(parent);
+			assertPanel(height);
+		};
+		await navigateFamily('');
 		dragGrip(400, 50);
-		assertPanel(true);
-		await clickRow(view.currentPane.children, first);
-		assertPanel(true);
-		await clickRow(view.currentPane.children, grandchild);
-		assertPanel(true);
-		dragGrip(30, 620);
+		await navigateFamily('100%');
+		await clickRow(view.currentPane.children, laterChild);
+		assertPanel('100%');
+		await clickParent(parent);
+		assertPanel('100%');
+		dragGrip(30, 240);
+		await navigateFamily('390px');
+		await clickRow(view.list, second);
+		assertPanel('390px');
+		dragGrip(200, 260);
+		await clickRow(view.list, parent);
+		await navigateFamily('330px');
+
+		view.currentPane.root.querySelector('[aria-label="返回主列表"]').click();
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.equal(view.detail.hidden, true);
 		await clickRow(view.list, parent);
-		assertPanel(false);
-		dragGrip(300, 270);
-		assert.equal(view.detail.style.height, '330px');
-		await clickRow(view.currentPane.children, first);
-		assertPanel(false);
+		assertPanel('');
 		dragGrip(400, 50);
-		view.currentPane.root.querySelector('.gvkit-arrange-parent-name').click();
+		assertPanel('100%');
+		dragGrip(30, 620);
 		await new Promise(resolve => setTimeout(resolve, 0));
-		assert.equal(view.currentPane.itemId, parent);
-		assertPanel(false);
+		assert.equal(view.detail.hidden, true);
+		await clickRow(view.list, second);
+		assertPanel('');
 	} finally {
 		if (view && !view.closed) await view.onClose();
 		view?.disposers.forEach((fn: () => void) => fn());
