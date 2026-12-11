@@ -66,13 +66,13 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		proto.createSpan = function (options: unknown) { return this.createEl('span', options); };
 		proto.scrollIntoView = () => {};
 		await build({ stdin: {
-			contents: `export {ArrangeView} from './src/arrangeView';export {defaultArrangeState} from './src/arrangeCore';export {V2_ACTIVATION,encodeV2} from './src/arrangeV2';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder} from 'obsidian';`,
+			contents: `export {ArrangeView} from './src/arrangeView';export {defaultArrangeState} from './src/arrangeCore';export {V2_ACTIVATION,encodeV2} from './src/arrangeV2';export {ArrangeStore} from './src/arrangeStore';export {Platform,TFile,TFolder} from 'obsidian';`,
 			resolveDir: process.cwd(),
 		}, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'obsidian', setup(plugin) {
 			plugin.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
 			plugin.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
-		const { ArrangeView, ArrangeStore, TFile, TFolder, defaultArrangeState, V2_ACTIVATION, encodeV2 } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		const { ArrangeView, ArrangeStore, TFile, TFolder, Platform, defaultArrangeState, V2_ACTIVATION, encodeV2 } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
 		const files = new Map<string, any>();
 		for (const path of ['安排/待执行', '安排/已完成', '安排/历史', 'settings/gvkit']) files.set(path, new TFolder());
 		const disk = (path: string) => join(dir, encodeURIComponent(path));
@@ -138,6 +138,31 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		await view.copyItem(saved, false, pane);
 		assert.equal(copied.at(-1), '标色标题');
 		assert.equal(copied.at(-1)?.includes('gv-'), false);
+
+		// B5: the same production composer path must expose the date action on a
+		// phone and on an iPad-sized mobile app view created with isTablet=true.
+		view.input.value = '手机日期草稿'; view.updateComposer();
+		assert.equal(view.createDateButton.hidden, false);
+		assert.equal(view.createDateButton.getAttribute('aria-label'), '设置新事项日期');
+		await view.onClose(); view.disposers.forEach((dispose: () => void) => dispose()); host.remove();
+		Platform.isMobileApp = true; Platform.isTablet = true;
+		const style = window.document.createElement('style'); style.textContent = await readFile(join(process.cwd(), 'styles.css'), 'utf8');
+		window.document.head.append(style); window.document.body.classList.add('is-mobile');
+		const ipadHost = window.document.createElement('div'); window.document.body.append(ipadHost);
+		ipadHost.innerHTML = '<div class="view-header"><div class="view-header-title-container"></div></div>';
+		const ipadRoot = window.document.createElement('main'); ipadHost.append(ipadRoot);
+		view = new ArrangeView({ app, contentEl: ipadRoot, containerEl: ipadHost }, store); await view.onOpen();
+		view.input.value = 'iPad日期草稿'; view.updateComposer();
+		assert.equal(view.createDateButton.hidden, false, 'iPad draft keeps the date action visible');
+		assert.equal(view.createDateButton.getAttribute('aria-label'), '设置新事项日期');
+		assert.notEqual(window.getComputedStyle(view.createDateButton).display, 'none', 'iPad host CSS keeps the date action rendered');
+		view.input.value = ''; view.updateComposer();
+		assert.equal(view.createDateButton.hidden, true, 'empty composer keeps the existing compact state');
+		view.input.value = 'iPad日期草稿'; view.draftDate = '2026-12-11'; view.updateComposer();
+		assert.equal(view.createDateButton.hidden, false);
+		assert.equal(view.createDateButton.classList.contains('is-active'), true, 'selected date keeps the existing active state');
+		view.createDateButton.click();
+		assert.equal(view.datePicker?.kind, 'composer', 'iPad date action opens the existing composer picker');
 	} finally {
 		if (view && !view.closed) await view.onClose();
 		view?.disposers?.forEach((dispose: () => void) => dispose());

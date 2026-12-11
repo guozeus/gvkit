@@ -39,9 +39,9 @@
 | B1-IMPLEMENT | 追溯开发工程全部层级后代在默认主列表泄漏；核验真实 frontmatter→运行时→默认 DOM 链路 | `/root/b1_implement`（中断；只读交接已回收）→ 正式 Web Console `codex:01a25dc9-b2eb-77a1-9b15-9c6a88489cd7`（GPT-5.6 SOL High） | 核验完成；当前 HEAD 行为正确，无运行代码修复 | 保留聚焦证据测试；0.7.41 候选已撤销，B1 未发布 | 取得现场最小复现证据后再定位 |
 | B1-AUDIT | 未参与制作的独立只读复核第一批最终候选 | 暂不启动 | 无运行代码候选可审 | 不适用 | 现场证据确认需改代码时再安排 |
 | B2-PIN | 手机钉住三项后新建排序 | 正式 Codex `codex:01a25de8-763f-7bd0-ac7b-f9c5a343531c` | 核验完成；当前 HEAD 行为正确，无运行代码修复 | 保留 0.7.40，不升版、不构建、不发布 | 主控按已发布成果回写事项状态后继续 B3 |
-| B3-TIPS | 桌面悬停双 Tips | 正式 Codex `codex:01a25df3-1974-70c3-8a02-4b46ad623725` | 制作完成；0.7.41 候选已聚焦验证并生产构建 | 去除共享图标按钮的原生 `title` 重复源；未提交、未发布 | 交主控统一收口 |
-| B4-NOTE-JUMP | 桌面附注编辑上下跳动真实核实；仅有问题才修 | 待安排 | 待安排 | 待回收 | 证据/发布或无代码回写 |
-| B5-IPAD-DATE | iPad 新增事项日期图标缺失 | 待安排 | 待安排 | 待回收 | 聚焦验证/发布 |
+| B3-TIPS | 桌面悬停双 Tips | 正式 Codex `codex:01a25df3-1974-70c3-8a02-4b46ad623725` | 已完成并正式发布 | 0.7.41 / `d8acc94700ada5f31c7fc4cb8e846e322ede744d`；三资产匿名读回一致 | 正式事项已回写 `development_completed:true` |
+| B4-NOTE-JUMP | 桌面附注编辑上下跳动真实核实；仅有问题才修 | 当前 Codex 专业核实（GPT-5.6 Luna High） | 核验完成；当前 0.7.41 生产链路未确定性复现，无运行代码修复 | 保持 0.7.41；不升版、不构建、不发布 | 若现场再次出现，先保留实际版本、GVID/路径、模式/筛选及刷新前祖先状态 |
+| B5-IPAD-DATE | iPad 新增事项日期图标缺失 | GPT-5.6 Luna High 专业核验 | 当前 0.7.41 表示性 iPad 链路未复现；无运行代码修复 | 保留生产行为，补 iPad/phone 回归证据；随项目整体状态发布 0.7.42 | 正式事项保持待验；需制作人实体 iPad 体验 |
 
 ## 正式事项范围
 
@@ -76,7 +76,26 @@
 - 最小修正：`src/arrangeView.ts` 仅从 `iconButton()` 移除原生 `title`，保留原文 `aria-label`。因而 Obsidian 正常 tooltip 的内容和宿主默认位置不变，屏幕阅读器名称不变，点击、布局、CSS 与移动/平板分支均未改。`tests/arrangeItemColorView.test.ts` 保留直接 DOM 回归：图标按钮仍有准确 `aria-label`，但不再有 `title`。三个版本文件已升为 0.7.41。
 - 聚焦验证：修正前 `node --experimental-strip-types --test tests/arrangeItemColorView.test.ts` 为 0/1 通过，精确失败于重复 `title` 仍存在；修正后同命令 1/1 通过（TAP 总时长 6198.62804 ms）。相邻共享 View/图标按钮交互 `node --experimental-strip-types --test tests/arrangeListInteraction.test.ts` 为 1/1 通过（TAP 总时长 9118.827448 ms）。`npm run build` 通过 TypeScript no-emit 检查并完成 0.7.41 生产 esbuild；读回的 `main.js` 共享工厂仅含 `type:"button","aria-label":t`，不再含 `title:t`。`git diff --check` 通过。
 - 边界：未在实体桌面 Obsidian 中进行人工悬停观察，不冒充 `physical_device_user`；但重复的两个 DOM/宿主来源、修正后单一来源和生产产物均已确定性验证。当前候选可交主控统一提交/发布。
+- 主控正式收口：项目级提交 `d8acc94700ada5f31c7fc4cb8e846e322ede744d` 已发布 [GVKit 0.7.41](https://github.com/guozeus/gvkit/releases/tag/0.7.41)（Release ID `477478444`）；公开 `master`/tag 与提交一致，`main.js`、`manifest.json`、`styles.css` 匿名下载均与本地生产构建逐字节一致。正式事项 `01a23b05-97c3-7087-9142-a6da76eb7f01` 已只设置 `development_completed:true`，`completed_at` 保持为空，父项与兄弟项未联动。
+
+## B4 核验/制作交付记录｜2026-12-11
+
+- 本批目标限定为桌面附注编辑期间不因刷新、测量、焦点/selection 或滚动保存恢复造成上下跳动；未改动运行源码、测试或三个版本文件，没有 0.7.42 构建、提交、发布或 Vault 写入。
+- 已核实真实调用链：正文由 `ArrangeBodyEditor` 的 CodeMirror `updateListener` 触发保存排程与 `fitDetailCaret()`；600ms 后 `DetailPane.flush()` 调 `ArrangeStore.edit()`。本地/同步 Vault 修改进入 `ArrangeView.reload('vault_change')`，依次 `store.refresh()`、`paintLists()`、`refreshPanes(true)`；同一详情 pane 的 `DetailPane.refresh()` 先以 `keepEditor()` 判断，活动正文焦点或未保存草稿时不替换标题/正文值，只做标题 `requestMeasure()`、元数据/操作条更新与子项重绘，并恢复子项自己的 `scrollTop`。普通刷新路径没有销毁详情编辑器，也没有重置详情滚动；只有外部视图更新的 `capture/restore` 路径显式保存/恢复详情滚动与 selection。
+- 聚焦桌面隔离 fixture（只读/写 `/tmp` 临时 Vault，不接触真实账号）将 `Platform.isMobileApp` 设为 `false`，对长正文执行连续三轮“正文编辑 → 保存 → `reload('vault_change')`”：通过；同一 `ArrangeBodyEditor` 节点、正文焦点、CodeMirror selection 和详情 `scrollTop` 均保持。另创建父/子事项打开桌面双 pane，子 pane 编辑保存并刷新后，父 pane 与当前 pane 的编辑器节点及各自滚动均保持。命令：`node --experimental-strip-types --test tests/.tmp-b4-note-jump.test.ts`，1/1 通过（TAP 0 失败）；该文件已删除，不进入项目树。
+- 相邻生产 View/Store 证据：`node --experimental-strip-types --test tests/arrangeItemColorView.test.ts`，1/1 通过。既有完整 `tests/arrangeDetail.test.ts` 本轮尝试在目标场景前即因其隔离 fixture 既有“配置正在等待同步”写入错误中止，不能作为 B4 跳动通过/失败证据，也未据此改动无关配置逻辑。
+- 现场结论：在当前 0.7.41 生产代码链路和可代表桌面单 pane/双 pane 刷新场景的隔离验证中，未确定性复现制作人反馈，因此不造根因、不添加滚动/测量补丁、不升版发布。未验边界是实体桌面 Obsidian/Electron 的人工连续输入体验；本记录不冒充实体桌面真机体验。若再次出现，最小必要证据为设备版本、实际 GVID/Markdown 路径、当时列表模式/筛选、跳动发生前后的 pane/scroll 现象，并在刷新前读回事项及祖先 frontmatter。
+- 正式事项原附注已记录制作人体验“上下跳动已修复”；主控结合本轮生产链路核验，仅把 `01a23b51-1ec4-728c-8d53-28e6d0d032c0` 设置为 `development_completed:true` 并链接本文，`completed_at` 保持为空，未改父项或兄弟项。
+
+## B5 核验交付记录｜2026-12-11
+
+- 本批正式事项 `01a24998-f3e8-7256-beca-3e7f483ecf01` 的唯一意图是：iPad 新增事项输入框恢复与手机版一致的日期设置图标；不涉及日期排序、持久化 `order`、手工排序、事项顺序或任何无关行为。专业核验没有修改运行源码/样式；主控按项目级提交发布规则保留 iPad/phone 回归测试，并把当前整体状态升为 0.7.42 供实体 iPad 使用明确版本体验，不把版本发布表述成新运行修复。
+- 已核实平台与调用链：Obsidian API 类型定义将 `Platform.isTablet` 定义为“大屏移动应用”，iPad 表示性组合为 `isMobileApp=true,isTablet=true`。`ArrangeView.onOpen()` 以 `Platform.isMobileApp` 添加 `.gvkit-arrange-mobile`，以 `Platform.isTablet` 仅控制 `.gvkit-arrange-header-tablet` 与宿主标题栏迁移；composer 不走独立 iPad 分支。`onOpen()` 创建 `textarea`、创建 `createDateButton`（`aria-label="设置新事项日期"`、`calendar` 图标），输入事件和草稿恢复都调用 `updateComposer()`；按钮点击进入共享 `chooseDate()`，日期/重复选择回写 `draftDate/draftRepeat` 并走既有草稿保存。
+- 0.7.41 表示性 fixture：在真实生产 `ArrangeView` + `ArrangeStore` + v2 激活文件隔离 Vault 中，先以 phone 组合输入文字，确认日期按钮存在、未 hidden 且无障碍名称正确；再以创建时 `isMobileApp=true,isTablet=true` 的 iPad 组合加载同一 View，输入 `iPad日期草稿`，确认按钮未 hidden、`aria-label` 正确、在包含正式 `styles.css` 与 `body.is-mobile` 的 host DOM 中计算 `display` 不是 `none`，点击后 `datePicker.kind === 'composer'`。命令 `node --experimental-strip-types --test tests/arrangeItemColorView.test.ts`：1/1 通过，0 失败（TAP 646.24495 ms）。该证据同时覆盖 phone 既有路径、iPad 创建时平台路径、host CSS selector 与点击入口；未改生产代码。
+- 根因结论：当前 0.7.41 源码与正式样式中没有仅对 tablet 隐藏 composer 日期按钮的分支或 selector；按钮缺失无法在可代表的 phone/iPad DOM 链路复现，不能凭现场描述猜造 CSS/组件修复。现有逻辑仍按输入为空隐藏按钮，输入文字后 phone 与 iPad 完全同路径；日期选择与草稿语义未被改动。
+- UE 关键状态核对：空输入是“尚未开始新增”的简洁状态，按钮按现有语义隐藏；输入文字后日期入口在输入框右侧，轻用户可直接理解“设置新事项日期”，点击反馈进入既有日期/重复选择面板；日期/重复结果通过按钮 active/title 与草稿状态保留。七项原则在本次范围内均以生产 DOM/点击证据核过；没有实体 iPad 触摸、视觉坐标或真实 Obsidian host 体验，不冒充真机验收。
+- 未验边界与下一证据：若制作人实体 iPad 仍无图标，先记录 GVKit 实际版本、`Platform.isMobileApp/isTablet`、输入框是否含非空文字、按钮 DOM 的 `hidden/display/rect`，以及是否处于多选/选择上级/初始化状态；刷新或升级前保留现场。当前核心目标未在代码链路复现，因此不把本批写成已修复；0.7.42 只准确发布当前项目状态与回归保护，实体 iPad 体验前正式事项保持待验。
 
 ## 当前下一行动
 
-B1 已停在准确的证据边界：当前代码无需发布，等待下一次真实复现的最小证据。B2 已证明当前 0.7.40 具备所需已发布行为，无需修复或新版本；主控可按正式路由仅回写准确 B2 事项状态，然后继续 B3，不把 B1 的未复现现场或 B2 的既有正确行为误报为本轮新修复/新发布。
+B1 已停在准确的证据边界：当前代码无需发布，等待下一次真实复现的最小证据。B2 已证明当前已发布版本具备 0.6.29 起的正确行为，无需修复；B3 已正式发布 0.7.41 并完成事项回写；B4 已核实当前桌面链路正确并完成事项回写；B5 已补 iPad/phone 代表性回归保护，随 0.7.42 项目整体状态发布后保持待实体 iPad 体验。不得把 B1 的未复现现场、B2 的既有正确行为、B4 的当前正确状态或 B5 的隔离验证误报为新的运行修复/实体设备体验。
