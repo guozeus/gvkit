@@ -1122,6 +1122,7 @@ export class ArrangeView extends ItemView {
 		const empty = !this.input.value.trim();
 		const initializing = this.store.canInitialize;
 		this.createButton.hidden = empty;
+		this.createDateButton.hidden = empty;
 		this.createDateButton.disabled = initializing || this.busy || Boolean(this.choosingParent) || this.multi.size > 0;
 		this.createDateButton.toggleClass('is-active', Boolean(this.draftDate));
 		this.createDateButton.title = this.draftDate ? `新事项日期：${this.draftDate}${this.draftRepeat ? ` · ${repeatLabel(this.draftRepeat)}` : ''}` : '设置新事项日期';

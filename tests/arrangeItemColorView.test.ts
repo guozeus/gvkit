@@ -139,11 +139,17 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		assert.equal(copied.at(-1), '标色标题');
 		assert.equal(copied.at(-1)?.includes('gv-'), false);
 
-		// B5: the same production composer path must expose the date action on a
-		// phone and on an iPad-sized mobile app view created with isTablet=true.
-		view.input.value = '手机日期草稿'; view.updateComposer();
-		assert.equal(view.createDateButton.hidden, false);
+		// 0.7.44: iPhone and iPad share the accepted composer contract. Both
+		// actions appear only for effective text and disappear after clear/send.
+		const assertComposerActions = (device: string, visible: boolean) => {
+			assert.equal(view.createDateButton.hidden, !visible, `${device} date action visibility follows effective text`);
+			assert.equal(view.createButton.hidden, !visible, `${device} send action visibility follows effective text`);
+		};
+		view.input.value = ''; view.updateComposer(); assertComposerActions('iPhone empty', false);
+		view.input.value = ' \n\t '; view.updateComposer(); assertComposerActions('iPhone whitespace', false);
+		view.input.value = '手机日期草稿'; view.updateComposer(); assertComposerActions('iPhone text', true);
 		assert.equal(view.createDateButton.getAttribute('aria-label'), '设置新事项日期');
+		view.input.value = ''; view.updateComposer(); assertComposerActions('iPhone cleared', false);
 		await view.onClose(); view.disposers.forEach((dispose: () => void) => dispose()); host.remove();
 		Platform.isMobileApp = true; Platform.isTablet = true;
 		const style = window.document.createElement('style'); style.textContent = await readFile(join(process.cwd(), 'styles.css'), 'utf8');
@@ -152,21 +158,23 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		ipadHost.innerHTML = '<div class="view-header"><div class="view-header-title-container"></div></div>';
 		const ipadRoot = window.document.createElement('main'); ipadHost.append(ipadRoot);
 		view = new ArrangeView({ app, contentEl: ipadRoot, containerEl: ipadHost }, store); await view.onOpen();
-		assert.equal(view.createDateButton.hidden, false, 'iPad exposes the date action before text entry');
-		view.createDateButton.click();
-		assert.equal(view.datePicker?.kind, 'composer', 'empty iPad composer can set its date before typing');
-		view.datePicker?.modal.close();
+		view.input.value = ''; view.updateComposer(); assertComposerActions('iPad empty', false);
+		view.input.value = ' \n\t '; view.updateComposer(); assertComposerActions('iPad whitespace', false);
 		view.input.value = 'iPad日期草稿'; view.updateComposer();
-		assert.equal(view.createDateButton.hidden, false, 'iPad draft keeps the date action visible');
+		assertComposerActions('iPad text', true);
 		assert.equal(view.createDateButton.getAttribute('aria-label'), '设置新事项日期');
 		assert.notEqual(window.getComputedStyle(view.createDateButton).display, 'none', 'iPad host CSS keeps the date action rendered');
 		view.input.value = ''; view.updateComposer();
-		assert.equal(view.createDateButton.hidden, false, 'empty composer keeps the date action visible');
+		assertComposerActions('iPad cleared', false);
 		view.input.value = 'iPad日期草稿'; view.draftDate = '2026-12-11'; view.updateComposer();
-		assert.equal(view.createDateButton.hidden, false);
+		assertComposerActions('iPad dated text', true);
 		assert.equal(view.createDateButton.classList.contains('is-active'), true, 'selected date keeps the existing active state');
 		view.createDateButton.click();
 		assert.equal(view.datePicker?.kind, 'composer', 'iPad date action opens the existing composer picker');
+		view.datePicker?.modal.close();
+		await view.create();
+		assert.equal(view.input.value, '', 'successful send clears the iPad composer');
+		assertComposerActions('iPad sent', false);
 	} finally {
 		if (view && !view.closed) await view.onClose();
 		view?.disposers?.forEach((dispose: () => void) => dispose());
