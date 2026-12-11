@@ -204,6 +204,51 @@ test('list drag preview follows the viewport while ordinary gestures and reminde
 		while (view.busy) await new Promise(resolve => setTimeout(resolve, 1));
 		assert.equal(window.document.querySelector('.gvkit-arrange-drag-preview'), null);
 		assert.equal(store.state.order.indexOf(second), store.state.order.indexOf(first) + 1);
+
+		// Follow the actual grip and row buttons through two levels of mobile detail.
+		platform.isMobileApp = true;
+		const grandchild = await store.create('Grandchild', first);
+		await view.reload();
+		const clickRow = async (container: HTMLElement, id: string) => {
+			container.querySelector<HTMLButtonElement>(`[data-id="${id}"] .gvkit-arrange-title`)!.click();
+			await new Promise(resolve => setTimeout(resolve, 0));
+			assert.equal(view.currentPane.itemId, id);
+		};
+		const assertPanel = (full: boolean) => {
+			assert.equal(view.detail.classList.contains('is-full'), full);
+			assert.equal(view.detail.style.height, full ? '100%' : '');
+			assert.equal(view.detail.style.maxHeight, full ? '100%' : '');
+		};
+		view.area.getBoundingClientRect = () => ({ height: 600 });
+		view.detail.getBoundingClientRect = () => ({ height: view.full ? 600 : 300 });
+		const grip = view.detailGrip;
+		grip.setPointerCapture = () => {};
+		const dragGrip = (from: number, to: number) => {
+			pointer(grip, 'pointerdown', 30, from);
+			pointer(grip, 'pointermove', 30, to);
+			pointer(grip, 'pointerup', 30, to);
+		};
+		await clickRow(view.list, parent);
+		dragGrip(400, 50);
+		assertPanel(true);
+		await clickRow(view.currentPane.children, first);
+		assertPanel(true);
+		await clickRow(view.currentPane.children, grandchild);
+		assertPanel(true);
+		dragGrip(30, 620);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.equal(view.detail.hidden, true);
+		await clickRow(view.list, parent);
+		assertPanel(false);
+		dragGrip(300, 270);
+		assert.equal(view.detail.style.height, '330px');
+		await clickRow(view.currentPane.children, first);
+		assertPanel(false);
+		dragGrip(400, 50);
+		view.currentPane.root.querySelector('.gvkit-arrange-parent-name').click();
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.equal(view.currentPane.itemId, parent);
+		assertPanel(false);
 	} finally {
 		if (view && !view.closed) await view.onClose();
 		view?.disposers.forEach((fn: () => void) => fn());

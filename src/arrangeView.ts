@@ -1576,7 +1576,7 @@ export class ArrangeView extends ItemView {
 				if (selecting) void this.select(item.id);
 				return;
 			}
-			void this.select(selecting ? item.id : null, selecting && currentChildren && !Platform.isMobileApp);
+			void this.select(selecting ? item.id : null, selecting && currentChildren);
 		};
 		if (this.store.parentIds.has(item.id)) {
 			const indicator = row.createSpan({ cls: 'gvkit-arrange-has-children', attr: { title: '有直接下级事项', 'aria-label': '有直接下级事项' } });
@@ -2030,17 +2030,20 @@ export class ArrangeView extends ItemView {
 		picker.open();
 	}
 
-	private async select(id: string | null, locateInMain = false): Promise<void> {
+	private async select(id: string | null, fromCurrentChildren = false): Promise<void> {
 		if (this.choosingParent || this.busy && this.multi.size > 0) return;
 		if(this.multi.size)this.setMulti([]);
 		const targetParent = this.expectedParentId(id);
 		if (!(await this.preflightPaneTransition(id, targetParent))) return;
 		this.selected = id;
-		this.full = false;
-		this.detail.style.height = '';
-		this.detail.style.maxHeight = '';
+		const keepFull = fromCurrentChildren && Platform.isMobileApp && this.full;
+		if (!keepFull) {
+			this.full = false;
+			this.detail.style.height = '';
+			this.detail.style.maxHeight = '';
+		}
 		this.paintLists(); await this.refreshPanes(false);
-		if (locateInMain && id) this.reveal(id, this.list);
+		if (fromCurrentChildren && !Platform.isMobileApp && id) this.reveal(id, this.list);
 	}
 	private async toggleComplete(id: string, rect?: DOMRect, pane?: DetailPane): Promise<void> {
 		if(this.multi.size&&!this.busy)this.setMulti([]);
