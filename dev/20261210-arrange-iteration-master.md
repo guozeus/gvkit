@@ -41,7 +41,7 @@
 | B2-PIN | 手机钉住三项后新建排序 | 正式 Codex `codex:01a25de8-763f-7bd0-ac7b-f9c5a343531c` | 核验完成；当前 HEAD 行为正确，无运行代码修复 | 保留 0.7.40，不升版、不构建、不发布 | 主控按已发布成果回写事项状态后继续 B3 |
 | B3-TIPS | 桌面悬停双 Tips | 正式 Codex `codex:01a25df3-1974-70c3-8a02-4b46ad623725` | 已完成并正式发布 | 0.7.41 / `d8acc94700ada5f31c7fc4cb8e846e322ede744d`；三资产匿名读回一致 | 正式事项已回写 `development_completed:true` |
 | B4-NOTE-JUMP | 桌面附注编辑上下跳动真实核实；仅有问题才修 | 当前 Codex 专业核实（GPT-5.6 Luna High） | 核验完成；当前 0.7.41 生产链路未确定性复现，无运行代码修复 | 保持 0.7.41；不升版、不构建、不发布 | 若现场再次出现，先保留实际版本、GVID/路径、模式/筛选及刷新前祖先状态 |
-| B5-IPAD-DATE | iPad 新增事项日期图标缺失 | GPT-5.6 Luna High 专业核验 | 当前 0.7.41 表示性 iPad 链路未复现；无运行代码修复 | 保留生产行为，补 iPad/phone 回归证据；随项目整体状态发布 0.7.42 | 正式事项保持待验；需制作人实体 iPad 体验 |
+| B5-IPAD-DATE | iPad 新增事项日期图标缺失 | GPT-5.6 Luna High 初核→原主控接续实际定位 | 已证首见状态被错误隐藏；0.7.43 候选已修复并完成聚焦验证 | 日期入口不再依赖已有文字，显式保证图标可见、居中和可命中；不改排序 | 生产构建、提交、发布、事项回写 |
 
 ## 正式事项范围
 
@@ -87,15 +87,15 @@
 - 现场结论：在当前 0.7.41 生产代码链路和可代表桌面单 pane/双 pane 刷新场景的隔离验证中，未确定性复现制作人反馈，因此不造根因、不添加滚动/测量补丁、不升版发布。未验边界是实体桌面 Obsidian/Electron 的人工连续输入体验；本记录不冒充实体桌面真机体验。若再次出现，最小必要证据为设备版本、实际 GVID/Markdown 路径、当时列表模式/筛选、跳动发生前后的 pane/scroll 现象，并在刷新前读回事项及祖先 frontmatter。
 - 正式事项原附注已记录制作人体验“上下跳动已修复”；主控结合本轮生产链路核验，仅把 `01a23b51-1ec4-728c-8d53-28e6d0d032c0` 设置为 `development_completed:true` 并链接本文，`completed_at` 保持为空，未改父项或兄弟项。
 
-## B5 核验交付记录｜2026-12-11
+## B5 定位与修复交付记录｜2026-12-11
 
-- 本批正式事项 `01a24998-f3e8-7256-beca-3e7f483ecf01` 的唯一意图是：iPad 新增事项输入框恢复与手机版一致的日期设置图标；不涉及日期排序、持久化 `order`、手工排序、事项顺序或任何无关行为。专业核验没有修改运行源码/样式；主控按项目级提交发布规则保留 iPad/phone 回归测试，并把当前整体状态升为 0.7.42 供实体 iPad 使用明确版本体验，不把版本发布表述成新运行修复。
-- 已核实平台与调用链：Obsidian API 类型定义将 `Platform.isTablet` 定义为“大屏移动应用”，iPad 表示性组合为 `isMobileApp=true,isTablet=true`。`ArrangeView.onOpen()` 以 `Platform.isMobileApp` 添加 `.gvkit-arrange-mobile`，以 `Platform.isTablet` 仅控制 `.gvkit-arrange-header-tablet` 与宿主标题栏迁移；composer 不走独立 iPad 分支。`onOpen()` 创建 `textarea`、创建 `createDateButton`（`aria-label="设置新事项日期"`、`calendar` 图标），输入事件和草稿恢复都调用 `updateComposer()`；按钮点击进入共享 `chooseDate()`，日期/重复选择回写 `draftDate/draftRepeat` 并走既有草稿保存。
-- 0.7.41 表示性 fixture：在真实生产 `ArrangeView` + `ArrangeStore` + v2 激活文件隔离 Vault 中，先以 phone 组合输入文字，确认日期按钮存在、未 hidden 且无障碍名称正确；再以创建时 `isMobileApp=true,isTablet=true` 的 iPad 组合加载同一 View，输入 `iPad日期草稿`，确认按钮未 hidden、`aria-label` 正确、在包含正式 `styles.css` 与 `body.is-mobile` 的 host DOM 中计算 `display` 不是 `none`，点击后 `datePicker.kind === 'composer'`。命令 `node --experimental-strip-types --test tests/arrangeItemColorView.test.ts`：1/1 通过，0 失败（TAP 646.24495 ms）。该证据同时覆盖 phone 既有路径、iPad 创建时平台路径、host CSS selector 与点击入口；未改生产代码。
-- 根因结论：当前 0.7.41 源码与正式样式中没有仅对 tablet 隐藏 composer 日期按钮的分支或 selector；按钮缺失无法在可代表的 phone/iPad DOM 链路复现，不能凭现场描述猜造 CSS/组件修复。现有逻辑仍按输入为空隐藏按钮，输入文字后 phone 与 iPad 完全同路径；日期选择与草稿语义未被改动。
-- UE 关键状态核对：空输入是“尚未开始新增”的简洁状态，按钮按现有语义隐藏；输入文字后日期入口在输入框右侧，轻用户可直接理解“设置新事项日期”，点击反馈进入既有日期/重复选择面板；日期/重复结果通过按钮 active/title 与草稿状态保留。七项原则在本次范围内均以生产 DOM/点击证据核过；没有实体 iPad 触摸、视觉坐标或真实 Obsidian host 体验，不冒充真机验收。
-- 未验边界与下一证据：若制作人实体 iPad 仍无图标，先记录 GVKit 实际版本、`Platform.isMobileApp/isTablet`、输入框是否含非空文字、按钮 DOM 的 `hidden/display/rect`，以及是否处于多选/选择上级/初始化状态；刷新或升级前保留现场。当前核心目标未在代码链路复现，因此不把本批写成已修复；0.7.42 只准确发布当前项目状态与回归保护，实体 iPad 体验前正式事项保持待验。
+- 唯一意图仍为 `01a24998-f3e8-7256-beca-3e7f483ecf01`：iPad 新增事项输入框的日期入口正常可见、可操作并与手机共用同一语义；不修改日期排序、持久化 `order`、手工排序或事项顺序。制作人只确认曾在 iPad 实际遇到故障，未声称已经升级 0.7.42 后复现；本文不虚构该事实。
+- 对 0.7.42 的重新定位推翻了“DOM 存在即视觉可用”的旧结论。生产 `updateComposer()` 明确执行 `createDateButton.hidden = empty`，所以打开新增输入框、草稿尚空时，按钮不是低对比或几何偏移，而是标准 `hidden`：真实布局矩形为 `0×0`、无命中点。旧回归测试先写入文字再检查按钮，并进一步把“空输入必须隐藏”写成通过断言，恰好漏验并固化了制作人真正关心的首见状态。`git log -S`/`git blame` 将该条件与绝对定位样式追溯到 `0162d99b` / 0.6.41 的日期工作流改动。
+- 真实浏览器布局证据：用正式 `styles.css`、同结构 composer/SVG 和 `body.is-mobile.is-tablet` 在实际 Chromium 页面测量。修正前空输入按钮为 `hidden:true`、`display:none`、矩形 `0×0`；一旦解除隐藏，在 1024、744、507、320 像素宽以及模拟键盘收缩高度中均为 `40×40`，SVG 为 `19×19`，保持在 composer 内且中心命中按钮。由此排除这些代表性宽度下“绝对定位把已显示按钮裁出屏幕”的候选；确定故障机制是错误的文字前置条件，视觉样式缺少自身明确的居中/层级/前景色则一并作最小加固。WebKit runner虽已下载，但本机 OpenCloudOS 缺少其 GTK/GStreamer 运行依赖且 Playwright 官方依赖脚本只支持 apt，未把该不可运行环境冒充 iPad WebKit；最终实体 iPad 仍由制作人验收。
+- 最小修复：删除 `createDateButton.hidden = empty`，让日期入口从新增输入框首次出现起即存在并可先选日期；创建按钮仍只在有文字时出现，提交空标题仍被原 `create()` 守卫拒绝。日期按钮继续使用原 `aria-label`、原 `calendar` SVG、原 `chooseDate()`、草稿保存和 active 状态；CSS 仅为该按钮显式设置 `display:flex`、居中、前景色与局部 `z-index`，避免把是否可见交给宿主按钮默认样式。没有触碰 Store、order、钉住或任何排序代码。
+- 修正后真实浏览器证据：空输入在 1024×680、744×680、507×680、320×568，以及 507×360 模拟键盘态中均保持按钮 `40×40`、SVG `19×19`、`display:flex`、可见不透明、中心命中；组合输入事件期间同样保持。生产组件回归 `node --experimental-strip-types --test tests/arrangeItemColorView.test.ts` 为 1/1 通过，并新增“空 iPad composer 可先打开日期选择器”的直接断言。
+- UE 结果：新增框的当下意图仍是快速记录；日期是用户可能优先设定的唯一辅助入口，与提交按钮相邻且无需先输入无关文字才能发现。入口常驻不增加说明文字或步骤；点击继续进入既有日期/重复选择反馈。实体 iPad 的最终视觉/触摸体验仍不冒充已验，发布后由制作人确认。
 
 ## 当前下一行动
 
-B1 已停在准确的证据边界：当前代码无需发布，等待下一次真实复现的最小证据。B2 已证明当前已发布版本具备 0.6.29 起的正确行为，无需修复；B3 已正式发布 0.7.41 并完成事项回写；B4 已核实当前桌面链路正确并完成事项回写；B5 已补 iPad/phone 代表性回归保护，随 0.7.42 项目整体状态发布后保持待实体 iPad 体验。不得把 B1 的未复现现场、B2 的既有正确行为、B4 的当前正确状态或 B5 的隔离验证误报为新的运行修复/实体设备体验。
+B1 已停在准确的证据边界：等待下一次真实复现的最小证据。B2 已证明当前已发布版本具备 0.6.29 起的正确行为；B3 已发布 0.7.41 并完成事项回写；B4 已核实并完成事项回写。B5 已找到并修复确定性的首见隐藏机制，下一步只完成 0.7.43 生产构建、项目级提交、正式发布、匿名资产读回与本事项回写；实体 iPad 最终体验不冒充已验。

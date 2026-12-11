@@ -152,12 +152,16 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		ipadHost.innerHTML = '<div class="view-header"><div class="view-header-title-container"></div></div>';
 		const ipadRoot = window.document.createElement('main'); ipadHost.append(ipadRoot);
 		view = new ArrangeView({ app, contentEl: ipadRoot, containerEl: ipadHost }, store); await view.onOpen();
+		assert.equal(view.createDateButton.hidden, false, 'iPad exposes the date action before text entry');
+		view.createDateButton.click();
+		assert.equal(view.datePicker?.kind, 'composer', 'empty iPad composer can set its date before typing');
+		view.datePicker?.modal.close();
 		view.input.value = 'iPad日期草稿'; view.updateComposer();
 		assert.equal(view.createDateButton.hidden, false, 'iPad draft keeps the date action visible');
 		assert.equal(view.createDateButton.getAttribute('aria-label'), '设置新事项日期');
 		assert.notEqual(window.getComputedStyle(view.createDateButton).display, 'none', 'iPad host CSS keeps the date action rendered');
 		view.input.value = ''; view.updateComposer();
-		assert.equal(view.createDateButton.hidden, true, 'empty composer keeps the existing compact state');
+		assert.equal(view.createDateButton.hidden, false, 'empty composer keeps the date action visible');
 		view.input.value = 'iPad日期草稿'; view.draftDate = '2026-12-11'; view.updateComposer();
 		assert.equal(view.createDateButton.hidden, false);
 		assert.equal(view.createDateButton.classList.contains('is-active'), true, 'selected date keeps the existing active state');
