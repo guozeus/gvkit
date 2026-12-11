@@ -152,8 +152,11 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		view.input.value = ''; view.updateComposer(); assertComposerActions('iPhone cleared', false);
 		await view.onClose(); view.disposers.forEach((dispose: () => void) => dispose()); host.remove();
 		Platform.isMobileApp = true; Platform.isTablet = true;
-		const style = window.document.createElement('style'); style.textContent = await readFile(join(process.cwd(), 'styles.css'), 'utf8');
-		window.document.head.append(style); window.document.body.classList.add('is-mobile');
+		const style = window.document.createElement('style');
+		// Obsidian's tablet rule gives a 40px button 20px of padding on each side.
+		style.textContent = '.is-tablet button:not(.clickable-icon) { padding: 4px 20px; }\n'
+			+ await readFile(join(process.cwd(), 'styles.css'), 'utf8');
+		window.document.head.append(style); window.document.body.classList.add('is-mobile', 'is-tablet');
 		const ipadHost = window.document.createElement('div'); window.document.body.append(ipadHost);
 		ipadHost.innerHTML = '<div class="view-header"><div class="view-header-title-container"></div></div>';
 		const ipadRoot = window.document.createElement('main'); ipadHost.append(ipadRoot);
@@ -163,7 +166,9 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		view.input.value = 'iPad日期草稿'; view.updateComposer();
 		assertComposerActions('iPad text', true);
 		assert.equal(view.createDateButton.getAttribute('aria-label'), '设置新事项日期');
-		assert.notEqual(window.getComputedStyle(view.createDateButton).display, 'none', 'iPad host CSS keeps the date action rendered');
+		const dateStyle = window.getComputedStyle(view.createDateButton);
+		assert.equal(dateStyle.paddingLeft, '8px');
+		assert.equal(dateStyle.paddingRight, '8px');
 		view.input.value = ''; view.updateComposer();
 		assertComposerActions('iPad cleared', false);
 		view.input.value = 'iPad日期草稿'; view.draftDate = '2026-12-11'; view.updateComposer();
