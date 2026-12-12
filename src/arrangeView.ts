@@ -1452,25 +1452,23 @@ export class ArrangeView extends ItemView {
 				const parents = this.store.parentIds;
 				items = items.filter(item => !parents.has(item.id));
 			}
-			// Only the default main list folds projects. Search/date views can still
-			// find their descendants; details and parent choice retain real relations.
-			if (!this.searchOpen && this.filter === 'all') {
-				const byId = new Map(this.store.items.map(item => [item.id, item]));
-				items = items.filter(item => {
-					// Yesterday's target must visibly return even when its project
-					// normally folds descendants. No parent classification changes.
-					if (this.store.state.dailyGoal?.returnedId === item.id) return true;
-					const seen = new Set([item.id]);
-					let parent = item.parent;
-					while (parent && !seen.has(parent)) {
-						seen.add(parent);
-						const ancestor = byId.get(parent);
-						if (ancestor?.developmentProject) return false;
-						parent = ancestor?.parent ?? null;
-					}
-					return true;
-				});
-			}
+		}
+		const defaultMainList = !this.choosingParent && !this.searchOpen && this.filter === 'all';
+		if (defaultMainList || this.choosingParent?.id === null) {
+			const byId = new Map(this.store.items.map(item => [item.id, item]));
+			items = items.filter(item => {
+				// Yesterday's target returns to the main list even inside a folded project.
+				if (defaultMainList && this.store.state.dailyGoal?.returnedId === item.id) return true;
+				const seen = new Set([item.id]);
+				let parent = item.parent;
+				while (parent && !seen.has(parent)) {
+					seen.add(parent);
+					const ancestor = byId.get(parent);
+					if (ancestor?.developmentProject) return false;
+					parent = ancestor?.parent ?? null;
+				}
+				return true;
+			});
 		}
 		if (!this.choosingParent && goal) items = items.filter(item => item.id !== goal.id);
 		return items;
