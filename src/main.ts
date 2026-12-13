@@ -28,6 +28,7 @@ import { validCollabPath } from './collabBoardCore';
 import { registerAutoUpdate, runningVersion } from './autoUpdate';
 import { registerArrange } from './arrangeView';
 import { registerSyncStatus } from './syncStatus';
+import { registerJournalReview } from './journalReview';
 import type { ArrangeStore } from './arrangeStore';
 import { registerIndexNavigation } from './indexNavigationView';
 import { DocumentReadAloud, type ReadAloudResume } from './readAloud';
@@ -210,6 +211,7 @@ export default class GvkitPlugin extends Plugin {
 			save: draft => settings.setArrangeDraft(draft),
 		});
 		registerSyncStatus(this);
+		registerJournalReview(this);
 		sheets = new DingTalkSheets(this, arrange.store, settings);
 		itemDocuments = new ItemDocuments(this, arrange.store);
 		registerAutoUpdate(this, () => {
