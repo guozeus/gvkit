@@ -1,4 +1,4 @@
-import { ItemView, Notice, type App, type CachedMetadata, type Plugin } from 'obsidian';
+import { ItemView, MarkdownView, Notice, TFile, Vault, type App, type CachedMetadata, type Plugin, type WorkspaceLeaf } from 'obsidian';
 
 const journal = '日志/基础日记';
 const folder = journal + '/回顾整理';
@@ -8,7 +8,10 @@ const latestPath = folder + '/' + recent + '.md';
 const start = '<!-- gvkit-review:start -->';
 const end = '<!-- gvkit-review:end -->';
 const dailyPath = /^日志\/基础日记\/(?:\d{4}\/\d{1,2}\/)?(\d{4}-\d{2}-\d{2})\.md$/;
+const historyName = /^历史回顾纵览-([1-9]\d*)\.md$/;
 const pageSize = 300;
+const indexKey = 'gvkit-journal-review-index';
+type ReviewIndex = Record<string, { mtime: number; hasReview: boolean }>;
 
 function hasReview(cache: CachedMetadata): boolean {
 	const headings = cache.headings ?? [];
@@ -27,9 +30,12 @@ function updateSection(source: string, generated: string): string {
 	if (from < 0 && to < 0) return source + (source ? '\n\n' : '') + generated + '\n';
 	if (from < 0 || to < from || source.indexOf(start, from + start.length) >= 0 || source.indexOf(end, to + end.length) >= 0)
 		throw new Error('纵览标记不完整');
-	const lines = source.slice(from + start.length, to).trim().split(/\r?\n/);
-	if (!lines.every(line => !line.trim() || /^## \d{4}-\d{2}-\d{2}$/.test(line)
-		|| /^!\[\[日志\/基础日记\/(?:\d{4}\/\d{1,2}\/)?\d{4}-\d{2}-\d{2}#回顾\]\]$/.test(line)
+	if (source.slice(from, to + end.length) === generated) return source;
+	// Obsidian can shorten or rename the embed target when the diary is moved.
+	const lines = source.slice(from + start.length, to).split(/\r?\n/).filter(line => line.trim());
+	const date = /^## \d{4}-\d{2}-\d{2}$/;
+	if (!lines.every((line, i) => date.test(line)
+		|| (date.test(lines[i - 1] ?? '') && /^!\[\[[^\[\]#|]+#回顾\]\]$/.test(line))
 		|| /^\[\[日志\/基础日记\/回顾整理\/历史回顾纵览-\d+\|历史回顾纵览-\d+\]\]$/.test(line)))
 		throw new Error('纵览自动引用区内有手写内容');
 	return source.slice(0, from) + generated + source.slice(to + end.length);
@@ -37,20 +43,34 @@ function updateSection(source: string, generated: string): string {
 
 async function refreshPages(app: App): Promise<void> {
 	const { vault, metadataCache } = app;
+	const root = vault.getFolderByPath(journal);
 	const output = vault.getFolderByPath(folder);
-	if (!output) return;
-	const reviews = [];
-	for (const file of vault.getMarkdownFiles()) {
-		if (!dailyPath.test(file.path)) continue;
-		const cache = metadataCache.getFileCache(file);
-		if (!cache) return; // Wait for the source index before changing page boundaries.
-		if (hasReview(cache)) reviews.push(file);
+	if (!root || !output) return;
+	const previous: ReviewIndex = app.loadLocalStorage(indexKey) ?? {};
+	const index: ReviewIndex = {};
+	const files: TFile[] = [];
+	Vault.recurseChildren(root, file => {
+		if (file instanceof TFile && dailyPath.test(file.path)) files.push(file);
+	});
+	let changed = files.length !== Object.keys(previous).length;
+	const reviews: TFile[] = [];
+	for (const file of files) {
+		let entry = previous[file.path];
+		if (entry?.mtime !== file.stat.mtime) {
+			const cache = metadataCache.getFileCache(file);
+			if (!cache) return; // Keep the previous index and pages until the metadata is available.
+			entry = { mtime: file.stat.mtime, hasReview: hasReview(cache) };
+			changed = true;
+		}
+		index[file.path] = entry;
+		if (entry.hasReview) reviews.push(file);
 	}
+	if (changed) app.saveLocalStorage(indexKey, index);
 	reviews.sort((a, b) => b.basename.localeCompare(a.basename) || a.path.localeCompare(b.path));
 	const pages = Math.max(1, Math.ceil(reviews.length / pageSize));
 	const indices = new Set(Array.from({ length: pages }, (_, i) => i));
 	for (const file of output.children) {
-		const match = /^历史回顾纵览-([1-9]\d*)\.md$/.exec(file.name);
+		const match = historyName.exec(file.name);
 		if (match) indices.add(Number(match[1]));
 	}
 	for (const page of indices) {
@@ -72,18 +92,28 @@ async function refreshPages(app: App): Promise<void> {
 
 export function registerJournalReview(plugin: Plugin): void {
 	const { app } = plugin;
-	const { workspace, vault, metadataCache } = app;
+	const { workspace, vault } = app;
+	const opened = new WeakMap<WorkspaceLeaf, string>();
 	let queue = Promise.resolve();
-	let timer = 0;
 	let disposed = false;
 	const sync = () => {
-		const run = queue.then(() => disposed ? undefined : refreshPages(app));
+		const run = queue.then(async () => {
+			// Immediately after a save, getFileCache can still describe the previous mtime.
+			const cache = app.metadataCache as typeof app.metadataCache & { onCleanCache?(ready: () => void): void };
+			if (cache.onCleanCache) await new Promise<void>(cache.onCleanCache.bind(cache));
+			if (!disposed) await refreshPages(app);
+		});
 		queue = run.catch(() => {});
 		return run;
 	};
-	const schedule = () => {
-		window.clearTimeout(timer);
-		timer = window.setTimeout(() => { void sync().catch(() => new Notice('回顾纵览更新失败，请检查纵览文件')); }, 400);
+	const onOpen = () => {
+		const view = workspace.getActiveViewOfType(MarkdownView);
+		if (!view?.file) return;
+		const { leaf, file } = view;
+		if (opened.get(leaf) === file.path) return;
+		opened.set(leaf, file.path);
+		if (file.path === latestPath || (file.parent?.path === folder && historyName.test(file.name)))
+			void sync().catch(() => new Notice('回顾纵览更新失败，请检查纵览文件'));
 	};
 	const buttons = new Map<ItemView, HTMLElement>();
 	const toolbar = () => {
@@ -92,16 +122,19 @@ export function registerJournalReview(plugin: Plugin): void {
 		for (const [view, button] of buttons) {
 			if (!views.includes(view) || !view.containerEl.contains(button)) { button.remove(); buttons.delete(view); }
 		}
-		if (!vault.getFolderByPath(journal)) return;
+		if (!views.length || !vault.getFolderByPath(journal)) return;
 		for (const view of views) {
 			if (!(view instanceof ItemView) || buttons.has(view)) continue;
 			const button = view.addAction('book-open', '打开最近回顾纵览', async () => {
 				try {
 					if (!vault.getFolderByPath(folder)) await vault.createFolder(folder);
-					if (!vault.getFileByPath(latestPath)) await sync();
-					const file = vault.getFileByPath(latestPath);
+					const existing = vault.getFileByPath(latestPath);
+					if (!existing) await sync();
+					const file = existing ?? vault.getFileByPath(latestPath);
 					if (!file) throw new Error('尚未生成纵览');
-					await workspace.getLeaf('tab').openFile(file, { state: { mode: 'preview' } });
+					const leaf = workspace.getLeaf('tab');
+					if (!existing) opened.set(leaf, latestPath);
+					await leaf.openFile(file, { state: { mode: 'preview' } });
 				} catch { new Notice('无法打开最近回顾纵览，请稍后重试'); }
 			});
 			buttons.set(view, button);
@@ -109,9 +142,16 @@ export function registerJournalReview(plugin: Plugin): void {
 	};
 	plugin.registerEvent(workspace.on('layout-change', toolbar));
 	plugin.registerEvent(workspace.on('active-leaf-change', toolbar));
-	plugin.registerEvent(metadataCache.on('changed', file => { if (dailyPath.test(file.path)) schedule(); }));
-	plugin.registerEvent(vault.on('delete', file => { if (dailyPath.test(file.path)) schedule(); }));
-	plugin.registerEvent(vault.on('rename', (file, old) => { if (dailyPath.test(old) || dailyPath.test(file.path)) schedule(); }));
-	workspace.onLayoutReady(() => { if (!disposed) { toolbar(); schedule(); } });
-	plugin.register(() => { disposed = true; window.clearTimeout(timer); for (const button of buttons.values()) button.remove(); });
+	workspace.onLayoutReady(() => {
+		if (disposed) return;
+		toolbar();
+		// Restored tabs (including deferred views) and tab switches are not new opens.
+		for (const leaf of workspace.getLeavesOfType('markdown')) {
+			const path = leaf.getViewState().state?.file;
+			if (typeof path === 'string') opened.set(leaf, path);
+		}
+		plugin.registerEvent(workspace.on('file-open', onOpen));
+		plugin.registerEvent(workspace.on('active-leaf-change', onOpen));
+	});
+	plugin.register(() => { disposed = true; for (const button of buttons.values()) button.remove(); });
 }
