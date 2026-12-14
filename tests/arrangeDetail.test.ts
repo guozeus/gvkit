@@ -874,13 +874,13 @@ test('inline edits persist to Markdown, switch safely, and retain drafts on inva
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.equal(root.querySelectorAll('.gvkit-arrange-body-copy').length, 1, 'repeated body refreshes retain only one copy widget');
 		assert.equal(await vault.read(files.get(store.items.find((x: any) => x.id === family).path)), beforeCopy);
-		// Copy stays at the final rendered word and outside real Markdown links.
-		for (const markdown of ['段落**最后字**', '- 列表最后字', '末尾[链接](https://example.com)']) {
+		// Copy follows the final editable line, including a trailing blank line.
+		for (const markdown of ['段落**最后字**', '- 列表最后字', '末尾[链接](https://example.com)', '末行\n']) {
 			view.editing.body.value = markdown; view.renderBody();
 			await new Promise(resolve => setTimeout(resolve, 0));
 			copyBody = root.querySelector<HTMLButtonElement>('.gvkit-arrange-body-copy')!;
-			assert.ok(copyBody); assert.equal(copyBody.closest('a'), null);
-			assert.equal(view.editing.body.editor.posAtDOM(copyBody), markdown.trimEnd().length);
+			assert.ok(copyBody); assert.equal(copyBody.closest('a, .cm-line'), null);
+			assert.equal(view.editing.body.editor.posAtDOM(copyBody), markdown.length);
 		}
 		copyFails = true; copyBody.click(); await new Promise(resolve => setTimeout(resolve, 0));
 		assert.equal((window as any).notices.at(-1), '复制出错，请重试'); copyFails = false;

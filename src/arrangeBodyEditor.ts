@@ -151,7 +151,6 @@ class Rendered extends WidgetType {
 
 function parsedDocument(state: EditorState, app: App, path: string, component: Component, copy?: () => void): DecorationSet {
 	const source = state.doc.toString(), ranges: Range<Decoration>[] = [];
-	let copyAt = source.trimEnd().length;
 	const tags: { tag: HTMLElement; from: number }[] = [];
 	const hide = (from: number, to: number) => { if (to > from) ranges.push(Decoration.replace({}).range(from, to)); };
 	const mark = (from: number, to: number, tagName: string, attributes?: Record<string, string>) => {
@@ -174,7 +173,7 @@ function parsedDocument(state: EditorState, app: App, path: string, component: C
 		if (block && !source.slice(line.from, from).trim() && !source.slice(to, line.to).trim()) {
 			if (raw.startsWith('</') && !source.slice(to).trim()) {
 				// Hide structural-only closing lines without adding empty rendered rows.
-				hide(Math.max(0, line.from - 1), source.length); copyAt = source.length;
+				hide(Math.max(0, line.from - 1), source.length);
 			} else hide(line.from, Math.min(source.length, line.to + 1));
 		} else hide(from, to);
 	};
@@ -294,8 +293,8 @@ function parsedDocument(state: EditorState, app: App, path: string, component: C
 			}
 			ignoreEvent(): boolean { return true; }
 		}
-		// A point widget follows the last source character, outside link marks.
-		ranges.push(Decoration.widget({ widget: new Copy(), side: 1 }).range(copyAt));
+		// Keep the action on its own visual line without adding to the document.
+		ranges.push(Decoration.widget({ widget: new Copy(), block: true, side: 1 }).range(state.doc.length));
 	}
 	return Decoration.set(ranges, true);
 }
