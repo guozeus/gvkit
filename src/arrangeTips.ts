@@ -135,7 +135,7 @@ export function renderArrangeTipsSettings(root: HTMLElement, store: ArrangeStore
 	const save = (patch: Partial<ArrangeState>) => {
 		const current = ++revision; status.textContent = '正在保存…';
 		void store.configure(patch).then(() => { changed(); if (current === revision) status.textContent = '已保存'; })
-			.catch(() => { if (current === revision) status.textContent = '保存失败，内容已保留，请修改后重试。'; });
+			.catch(() => { if (current === revision) status.textContent = '保存出错，内容已保留，请修改后重试。'; });
 	};
 	content.addEventListener('change', () => save({ tips: content.value }));
 	const probabilityLabel = doc.createElement('label'); probabilityLabel.textContent = '自动播报概率（%）';

@@ -22,7 +22,7 @@ type SyncApp = App & {
 const states = {
  uninitialized: { text: '初始化中', icon: 'refresh-cw' },
  disconnected: { text: '未连接', icon: 'cloud-off' },
- error: { text: '同步异常', icon: 'alert-circle' },
+ error: { text: '同步出错', icon: 'alert-circle' },
  paused: { text: '已暂停', icon: 'pause' },
  syncing: { text: '同步中', icon: 'refresh-cw' },
  connecting: { text: '连接中', icon: 'refresh-cw' },

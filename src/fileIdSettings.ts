@@ -132,7 +132,7 @@ export class GvkitSettingTab extends PluginSettingTab {
 						);
 					} catch (error) {
 						console.error('gvkit: failed to backfill file IDs', error);
-						new Notice('补齐文件 ID 失败，请查看控制台错误');
+						new Notice('补齐文件 ID 出错，请查看控制台错误');
 					} finally {
 						button.setDisabled(false).setButtonText('补齐缺失 ID');
 					}
@@ -157,7 +157,7 @@ export class GvkitSettingTab extends PluginSettingTab {
 						);
 					} catch (error) {
 						console.error('gvkit: safe batch move failed', error);
-						new Notice(error instanceof Error ? error.message : 'AI 安全批量移动失败', 12000);
+						new Notice(error instanceof Error ? error.message : 'AI 安全批量移动出错', 12000);
 					} finally {
 						button.setDisabled(false).setButtonText('执行安全批量移动');
 					}
@@ -178,7 +178,7 @@ export class GvkitSettingTab extends PluginSettingTab {
 						);
 					} catch (error) {
 						console.error('gvkit: completed safe move link repair failed', error);
-						new Notice(error instanceof Error ? error.message : '安全移动链接修复失败', 12000);
+						new Notice(error instanceof Error ? error.message : '安全移动链接修复出错', 12000);
 					} finally {
 						button.setDisabled(false).setButtonText('检查并修复');
 					}

@@ -74,5 +74,5 @@ test('failed child creation restores only undo fields while retaining later pare
 test('failed child creation never overwrites a newer parent completion',async()=>{
  const x=fixture(m);x.item('r');const s=x.store();await s.load();await s.complete('r',true);const create=x.vault.create;
  x.vault.create=async(path:string,raw:string)=>{if(path.startsWith('安排/待执行/')&&!path.endsWith('/r.md')){const p='安排/待执行/r.md';x.put(p,md({...fields(x.data.get(p)!),completed_at:'2026-11-25T00:00:00Z'})+'later parent body\n');throw Error('child save failed');}return create(path,raw);};
- await assert.rejects(s.create('child','r'),/上级状态恢复失败/);const raw=x.data.get('安排/待执行/r.md')!;assert.equal(fields(raw).completed_at,'2026-11-25T00:00:00Z');assert.ok(raw.includes('later parent body'));
+ await assert.rejects(s.create('child','r'),/上级状态恢复出错/);const raw=x.data.get('安排/待执行/r.md')!;assert.equal(fields(raw).completed_at,'2026-11-25T00:00:00Z');assert.ok(raw.includes('later parent body'));
 });

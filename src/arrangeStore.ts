@@ -786,7 +786,7 @@ export class ArrangeStore {
 						await this.saveState('create_restore', { kind: 'remove', ids: [id], pins: [] });
 					await this.load();
 				} catch {
-					throw Error('新增失败，未创建下级；上级状态恢复失败，请刷新检查；输入已保留');
+					throw Error('新增出错，未创建下级；上级状态恢复出错，请刷新检查；输入已保留');
 				}
 				throw error;
 			}
@@ -1237,7 +1237,7 @@ export class ArrangeStore {
 					} catch { uncertain = true; }
 					if (saved) { this.state.order = next; result.applied = current.map(item => item.id); }
 					else result.failed = current.map(item => ({ id: item.id, title: item.title,
-						message: error instanceof Error ? error.message : '保存失败', uncertain }));
+						message: error instanceof Error ? error.message : '保存出错', uncertain }));
 				}
 			} else {
 				if (action.kind === 'pin') {
@@ -1269,13 +1269,13 @@ export class ArrangeStore {
 							saved = await this.batchSaved(item,action);
 						} catch { uncertain = true; }
 						if (saved) result.applied.push(item.id);
-						else result.failed.push({ id: item.id, title: item.title, message: error instanceof Error ? error.message : '保存失败', uncertain });
+						else result.failed.push({ id: item.id, title: item.title, message: error instanceof Error ? error.message : '保存出错', uncertain });
 					}
 					progress?.(result.applied.length + result.failed.length, current.length);
 				}
 			}
 			try { await this.load(); } catch (error) {
-				result.refreshError = error instanceof Error ? error.message : '刷新失败';
+				result.refreshError = error instanceof Error ? error.message : '刷新出错';
 				const committed=result.applied;result.applied=[];
 				for(const id of committed){
 					const item=current.find(item=>item.id===id)!;let saved=false,uncertain=false;

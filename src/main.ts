@@ -290,7 +290,7 @@ export default class GvkitPlugin extends Plugin {
 					);
 				} catch (error) {
 					console.error('gvkit: safe batch move command failed', error);
-					new Notice(error instanceof Error ? error.message : 'AI 安全批量移动失败', 12000);
+					new Notice(error instanceof Error ? error.message : 'AI 安全批量移动出错', 12000);
 				}
 			},
 		});

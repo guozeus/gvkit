@@ -126,7 +126,7 @@ export function registerJournalReview(plugin: Plugin): void {
 		if (opened.get(leaf) === file.path) return;
 		opened.set(leaf, file.path);
 		if (file.path === latestPath || (file.parent?.path === folder && historyName.test(file.name)))
-			void sync().catch(() => new Notice('回顾纵览更新失败，请检查纵览文件'));
+			void sync().catch(() => new Notice('回顾纵览更新出错，请检查纵览文件'));
 	};
 	const buttons = new Map<ItemView, HTMLElement>();
 	const toolbar = () => {

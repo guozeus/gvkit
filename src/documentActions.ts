@@ -183,7 +183,7 @@ export class DocumentActions {
             const handler = this.host.onCollabTarget;
             if (!handler) { this.host.notify('协作板发布功能尚未初始化'); return; }
             void Promise.resolve(handler(this.context(entry))).catch(() => {
-                this.host.notify('协作板发布失败，请查看当前文档与凭据');
+                this.host.notify('协作板发布出错，请查看当前文档与凭据');
             });
         }));
 		const status = this.host.zhouyouStatusLabel?.(this.context(entry)) ?? '';

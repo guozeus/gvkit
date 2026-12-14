@@ -99,7 +99,7 @@ export class IndexNavigationView extends ItemView {
     } catch (error) {
       if (this.requestNumber !== request) return;
       this.body.empty();
-      this.body.createEl('p', { text: error instanceof Error ? error.message : '目录页面打开失败，请重试' });
+      this.body.createEl('p', { text: error instanceof Error ? error.message : '目录页面打开出错，请重试' });
       new Notice('GVKit Index 导航未能打开；原文件未被清除');
     }
   }

@@ -883,7 +883,7 @@ test('inline edits persist to Markdown, switch safely, and retain drafts on inva
 			assert.equal(view.editing.body.editor.posAtDOM(copyBody), markdown.trimEnd().length);
 		}
 		copyFails = true; copyBody.click(); await new Promise(resolve => setTimeout(resolve, 0));
-		assert.equal((window as any).notices.at(-1), '复制失败，请重试'); copyFails = false;
+		assert.equal((window as any).notices.at(-1), '复制出错，请重试'); copyFails = false;
 		view.editing.title.value = '正在编辑的标题';
 		view.action('copy', store.items.find((x: any) => x.id === family), new window.MouseEvent('click'));
 		await new Promise(resolve => setTimeout(resolve, 0)); assert.equal(copied.at(-1), '正在编辑的标题');
@@ -1492,7 +1492,7 @@ test('inline edits persist to Markdown, switch safely, and retain drafts on inva
 			return source;
 		};
 		view.input.value = 'C已落盘读回失败子'; await view.create(); vault.read = readFn;
-		assert.ok(failedRead); assert.equal(view.input.value, ''); assert.match(view.createTip.textContent, /已保存.*刷新失败/);
+		assert.ok(failedRead); assert.equal(view.input.value, ''); assert.match(view.createTip.textContent, /已保存.*刷新出错/);
 		assert.ok(view.createTip.classList.contains('is-error')); assert.equal(store.items.filter((x: any) => x.title === 'C已落盘读回失败子').length, 1);
 		await view.create(); assert.equal(store.items.filter((x: any) => x.title === 'C已落盘读回失败子').length, 1);
 

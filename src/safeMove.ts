@@ -91,7 +91,7 @@ export class SafeMoveManager {
 		const errors = validateSafeMovePreflight(plan, (path) => this.getPathKind(path));
 		if (errors.length > 0) {
 			throw new Error(
-				`移动清单预检失败，未移动任何文件：\n${errors.slice(0, 20).join('\n')}${
+				`移动清单预检出错，未移动任何文件：\n${errors.slice(0, 20).join('\n')}${
 					errors.length > 20 ? `\n……另有 ${errors.length - 20} 项` : ''
 				}`,
 			);
@@ -138,7 +138,7 @@ export class SafeMoveManager {
 			try {
 				await this.app.vault.createFolder(path);
 			} catch (error) {
-				throw new Error(`创建目标目录失败（尚未移动文件）：${path}：${formatError(error)}`);
+				throw new Error(`创建目标目录出错（尚未移动文件）：${path}：${formatError(error)}`);
 			}
 		}
 	}

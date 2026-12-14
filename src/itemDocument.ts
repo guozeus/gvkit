@@ -148,7 +148,7 @@ export class ItemDocuments {
 				new Notice('已发布到外置信息库');
 				modal.close(); this.schedule();
 			} catch (error) {
-				if (active) message.setText((created ? '文档已创建，可再次点击发布补充链接。' : '') + (error instanceof Error ? error.message : '发布失败，请重试'));
+				if (active) message.setText((created ? '文档已创建，可再次点击发布补充链接。' : '') + (error instanceof Error ? error.message : '发布出错，请重试'));
 			} finally { if (active) publish.disabled = false; }
 		};
 		modal.open();

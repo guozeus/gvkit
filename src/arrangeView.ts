@@ -364,7 +364,7 @@ class DetailPane {
 				await this.host.store.edit(this.itemId, title, body, item?.parent ?? null);
 				this.savedTitle = title; this.savedBody = body; this.error.hidden = true;
 			} catch (error) {
-				this.error.textContent = `${error instanceof Error ? error.message : '保存失败'}；输入已保留，离开编辑区可重试`;
+				this.error.textContent = `${error instanceof Error ? error.message : '保存出错'}；输入已保留，离开编辑区可重试`;
 				this.error.hidden = false; return false;
 			}
 		}
@@ -442,7 +442,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 	plugin.addCommand({ id: 'copy-arrange-config-trace', name: '复制自御配置诊断日志', callback: () => {
 		void navigator.clipboard.writeText(JSON.stringify({ time: new Date().toISOString(), configTrace: trace.export() }, null, 2))
 			.then(() => new Notice('已复制自御配置诊断日志'))
-			.catch(() => new Notice('复制失败，请重试'));
+			.catch(() => new Notice('复制出错，请重试'));
 	} });
 	plugin.addRibbonIcon('list-checks', '自御安排', () => { void open(); });
 	plugin.registerObsidianProtocolHandler('gvkit-arrange', () => {
@@ -610,7 +610,7 @@ export class ArrangeView extends ItemView {
 				configTrace: this.store.trace?.export() ?? null,
 			}, null, 2));
 			new Notice('已复制交互诊断');
-		} catch { new Notice('复制失败，请重试'); }
+		} catch { new Notice('复制出错，请重试'); }
 	}
 
 	constructor(leaf: WorkspaceLeaf, store: ArrangeStore, private openCollab?: (target: CollabTarget) => void, private openSheet?: (target: SheetTarget) => void, private openDocument?: (target: ItemDocumentTarget) => void, private drafts?: ArrangeDraftPersistence) {
@@ -1272,7 +1272,7 @@ export class ArrangeView extends ItemView {
 			}
 			const parentScope = this.multiFromChildren && (action.kind === 'top' || action.kind === 'pin') ? this.selected ?? undefined : undefined;
 			result=await this.store.applyBatch(targets,action,(done,total)=>this.multiFeedback(`正在保存 ${done}/${total}`,true),parentScope);
-		}catch(error){result={applied:[],failed:targets.map(item=>({id:item.id,title:item.title,message:error instanceof Error?error.message:'保存失败'}))};}
+		}catch(error){result={applied:[],failed:targets.map(item=>({id:item.id,title:item.title,message:error instanceof Error?error.message:'保存出错'}))};}
 		this.busy=false;
 		const failed=new Set(result.failed.map(item=>item.id));
 		this.multiReceipt=result.failed.length?{original,remaining:original.filter(item=>failed.has(item.id)),action,result}:null;
@@ -1286,7 +1286,7 @@ export class ArrangeView extends ItemView {
 			}
 			return false;
 		}
-		if(result.refreshError)new Notice(`已保存，刷新失败：${result.refreshError}`);
+		if(result.refreshError)new Notice(`已保存，刷新出错：${result.refreshError}`);
 		const label=action.kind==='pin'?(action.value?'已钉住':'已取消钉住')
 			:action.kind==='developmentCompleted'?(action.value?'已设为AI已执行':'已取消AI已执行')
 			:action.kind==='top'?'已置于最前可用位置'
@@ -1314,7 +1314,7 @@ export class ArrangeView extends ItemView {
 					:items;
 				const text=copyItems.map(item=>removeGvkitStyleMarkup(this.paneForItem(item.id)?.title.value ?? item.title)).join('\n');
 				await navigator.clipboard.writeText(text);this.multiReceipt=null;this.multiFeedback(`已复制${items.length}项标题`);
-			}catch{this.multiFeedback('复制失败，请重试',true);}return;
+			}catch{this.multiFeedback('复制出错，请重试',true);}return;
 		}
 		if(key==='date'){
 			this.multiReceipt=null;this.multiDate=true;
@@ -1919,7 +1919,7 @@ export class ArrangeView extends ItemView {
 		try {
 			await navigator.clipboard.writeText(includeBody ? `${title}\n\n${body}` : title);
 			new Notice(includeBody ? '已复制标题及附注' : '已复制标题');
-		} catch { new Notice('复制失败，请重试'); }
+		} catch { new Notice('复制出错，请重试'); }
 	}
 	private reveal(id: string, parent = this.selected ? this.currentPane?.children : this.list): void {
 		parent?.querySelector<HTMLElement>(`[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -2275,7 +2275,7 @@ export class ArrangeView extends ItemView {
 			this.busy = false;
 			await this.finishParentChoice();
 		} catch (error) {
-			this.parentError.textContent = error instanceof Error ? error.message : '保存失败，请重试';
+			this.parentError.textContent = error instanceof Error ? error.message : '保存出错，请重试';
 			this.parentError.hidden = false;
 		} finally { this.busy = false; this.updateComposer(); }
 	}
@@ -2354,7 +2354,7 @@ export class ArrangeView extends ItemView {
 			}
 			catch (error) {
 				if (error instanceof ArrangeCreateError) id = error.createdId;
-				this.showCreateTip(error instanceof Error ? error.message : '新增失败，输入已保留，请重试', true);
+				this.showCreateTip(error instanceof Error ? error.message : '新增出错，输入已保留，请重试', true);
 				throw error;
 			}
 		});

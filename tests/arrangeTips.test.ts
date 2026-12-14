@@ -72,7 +72,7 @@ test('shared settings retain text after failure, validate positive timing and sa
 		background.value = '#552288'; background.dispatchEvent(new win.Event('change')); await settle();
 		assert.deepEqual(changes[3], { tipsBackgroundColor: '#552288' });
 		fail = true; content.value = '保留输入'; content.dispatchEvent(new win.Event('change')); await settle();
-		assert.equal(content.value, '保留输入'); assert.match(root.textContent, /保存失败/);
+		assert.equal(content.value, '保留输入'); assert.match(root.textContent, /保存出错/);
 	} finally { await win.happyDOM.abort(); }
 });
 
