@@ -39,6 +39,7 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
     g.window = window;
     const calls: any[] = [];
     const saved: any[] = [];
+    const confirmedIndent = 2;
     g.sheetRequest = async (options: any) => {
         calls.push(options);
         if (options.method === 'POST') {
@@ -48,7 +49,7 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
                 : { sheets: [{ id: 'st-only', name: '唯一页签' }] } };
         }
         const latest = saved.at(-1)?.[1] ?? '';
-        return { status: 200, json: { binding: { url: latest, status: 'synced' } } };
+        return { status: 200, json: { binding: { url: latest, status: 'synced', note_indent: confirmedIndent } } };
     };
     const { DingTalkSheets } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
     const store = {
@@ -98,6 +99,28 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
         await Promise.resolve();
         assert.deepEqual(saved.at(-1), ['root', `https://alidocs.dingtalk.com/i/nodes/${node}?sheetId=st-template`, 2]);
         assert.match(document.body.textContent!, /已保存，钉钉表格已同步/);
+        ui.panel?.close();
+        view = await open();
+        view.input.value = exact;
+        document.querySelector<HTMLInputElement>('input[type=number]')!.value = '5';
+        await view.confirm.onclick!(new window.MouseEvent('click'));
+        await Promise.resolve();
+        assert.deepEqual(saved.at(-1), ['root', exact, 5]);
+        assert.match(document.body.textContent!, /设置已保存，等待后台核对/);
+        assert.doesNotMatch(document.body.textContent!, /已同步/);
+
+        ui.panel?.close();
+        plugin.app.secretStorage.getSecret = () => '';
+        const requestCount = calls.length;
+        view = await open();
+        view.input.value = exact.split('?')[0]!;
+        await view.confirm.onclick!(new window.MouseEvent('click'));
+        assert.match(document.body.textContent!, /复制该页签的链接/);
+        view.input.value = exact;
+        await view.confirm.onclick!(new window.MouseEvent('click'));
+        assert.deepEqual(saved.at(-1), ['root', exact, 2]);
+        assert.match(document.body.textContent!, /设置已保存，等待后台核对/);
+        assert.equal(calls.length, requestCount);
     } finally {
         ui.panel?.close();
         delete g.sheetRequest;

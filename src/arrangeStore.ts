@@ -24,6 +24,47 @@ function markdown(fields: Record<string, unknown>, body: string): string {
 	return `---\n${stringifyYaml(fields)}---\n${body}`;
 }
 
+function sheetDocument(source: string, id: string) {
+	const { fields, body } = documentParts(source);
+	if (fields.gvid !== id || fields.gvkit_arrange !== true)
+		throw Error('事项已变化，请刷新后重试');
+	const value = fields.dingtalk_sheet;
+	if (value != null && (typeof value !== 'object' || Array.isArray(value)))
+		throw Error('请先核对事项中的钉钉发布设置');
+	return { fields, body, settings: (value ?? {}) as Record<string, unknown> };
+}
+
+function withSheetPublication(source: string, id: string, url: string, noteIndent: number): string {
+	const { fields, body, settings } = sheetDocument(source, id);
+	if (settings.url === url && (settings.note_indent ?? 2) === noteIndent) return source;
+	const value = { ...settings, url, note_indent: noteIndent };
+	const from = source.indexOf('\n') + 1;
+	const to = source.slice(0, source.length - body.length).lastIndexOf('\n---') + 1;
+	const invalid = '无法安全更新钉钉发布设置，请先核对事项属性';
+	if (from < 1 || to <= from) throw Error(invalid);
+	const eol = source[from - 2] === '\r' ? '\r\n' : '\n';
+	const block = stringifyYaml({ dingtalk_sheet: value }).trimEnd().replace(/\r?\n/g, eol) + eol;
+	// Replace just the top-level key. Leave other YAML, comments and the body byte-for-byte intact.
+	let inSheet = false, found = false;
+	let header = '';
+	for (const line of source.slice(from, to - 1).split('\n')) {
+		if (/^(?:dingtalk_sheet|"dingtalk_sheet"|'dingtalk_sheet')[ \t]*:/.test(line)) {
+			if (found) throw Error(invalid);
+			found = inSheet = true;
+			header += /:\s*(?:#.*)?$/.test(line.trimEnd()) ? line + '\n' + block.slice(block.indexOf('\n') + 1) : block;
+			continue;
+		}
+		if (/^[^\s#]/.test(line)) inSheet = false;
+		if (!inSheet || /^\s*(?:#|$)/.test(line)) header += line + '\n';
+	}
+	if (found !== Object.prototype.hasOwnProperty.call(fields, 'dingtalk_sheet')) throw Error(invalid);
+	if (!found) header += block;
+	const next = source.slice(0, from) + header + source.slice(to);
+	const check = documentParts(next);
+	if (check.body !== body || !sameValue(check.fields, { ...fields, dingtalk_sheet: value })) throw Error(invalid);
+	return next;
+}
+
 export class ArrangeConfigError extends Error {
 	constructor(readonly fingerprint: string, readonly cause: unknown) {
 		super('配置等待同步；已保留本机设置，普通事项可继续使用。');
@@ -657,25 +698,30 @@ export class ArrangeStore {
 	sheetSourceReady(root: string): boolean {
 		return !this.unknownRelations && !this.uncertainIds.has(root) && !this.uncertainParents.has(root);
 	}
-	async getSheetPublication(id: string): Promise<{ url: string; noteIndent: number }> {
+	private sheetFile(id: string): TFile {
 		const item = this.items.find(value => value.id === id && !value.occurrenceId);
 		const file = item && this.app.vault.getAbstractFileByPath(item.path);
 		if (!(file instanceof TFile)) throw Error('事项已移动或删除，请刷新后重试');
-		const { fields } = documentParts(await this.app.vault.read(file));
-		const value = fields.dingtalk_sheet as { url?: unknown; note_indent?: unknown } | undefined;
-		const indent = value?.note_indent;
+		return file;
+	}
+	async getSheetPublication(id: string): Promise<{ url: string; noteIndent: number }> {
+		const { settings: value } = sheetDocument(await this.app.vault.read(this.sheetFile(id)), id);
+		const indent = value.note_indent;
 		return {
-			url: typeof value?.url === 'string' ? value.url : '',
+			url: typeof value.url === 'string' ? value.url : '',
 			noteIndent: typeof indent === 'number' && Number.isInteger(indent) && indent >= 1 && indent <= 20 ? indent : 2,
 		};
 	}
 	setSheetPublication(id: string, url: string, noteIndent: number): Promise<void> {
 		return this.serial('setSheetPublication', async () => {
-			const item = this.items.find(value => value.id === id && !value.occurrenceId);
-			if (!item) throw Error('事项已移动或删除，请刷新后重试');
 			if (!Number.isInteger(noteIndent) || noteIndent < 1 || noteIndent > 20) throw Error('附注缩进请输入 1–20 个全角空格');
-			await this.patch(id, { dingtalk_sheet: { url, note_indent: noteIndent } });
-			await this.load();
+			if (!this.sheetSourceReady(id)) throw Error('等待原件同步，请核对事项标题和层级。');
+			const file = this.sheetFile(id);
+			const source = await this.app.vault.read(file);
+			const next = withSheetPublication(source, id, url, noteIndent);
+			if (next === source) return;
+			await this.app.vault.process(file, latest =>
+				latest === source ? next : withSheetPublication(latest, id, url, noteIndent));
 		});
 	}
 

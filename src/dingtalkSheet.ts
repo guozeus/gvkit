@@ -5,6 +5,8 @@ import type { PublishSettings } from './publishSettings';
 export type SheetTarget = { root: string; current(): boolean };
 
 const SHEETS_API = 'https://grealm.net/collab-board/api/machine/sheets';
+const sheetLinkHint = '请在钉钉中打开目标页签，复制该页签的链接后粘贴。';
+const waiting = '设置已保存，等待后台核对。';
 type ParsedLink = { link: string; url: URL; sheet: string | null };
 type SheetChoice = { id: string; name: string };
 type ApiResponse = { status: number; data: any };
@@ -50,7 +52,7 @@ export class DingTalkSheets {
 
     private async call(method: 'GET' | 'POST', suffix: string, body?: unknown): Promise<ApiResponse> {
         const secret = this.secret();
-        if (!secret) throw Error('请先在 GVKit 设置中保存协作板发布 Key，再读取钉钉页签。');
+        if (!secret) throw Error(sheetLinkHint);
         const response = await requestUrl({ url: SHEETS_API + suffix, method,
             headers: { Authorization: 'Bearer ' + secret, ...(body ? { 'Content-Type': 'application/json' } : {}) },
             ...(body ? { body: JSON.stringify(body) } : {}), throw: false });
@@ -62,7 +64,7 @@ export class DingTalkSheets {
     private apiError(response: ApiResponse): Error {
         const code = response.data?.detail?.code ?? response.data?.detail;
         if (response.status === 401 || response.status === 403)
-            return Error('协作板发布 Key 无法读取这个文档，请检查本设备 Key。');
+            return Error(sheetLinkHint);
         if (code === 'connection_required') return Error('钉钉连接需要重新授权。');
         if (code === 'choose_sheet') return Error('暂时无法读取这个文档的页签，请稍后重试。');
         return Error('暂时无法读取钉钉页签，请稍后重试。');
@@ -87,43 +89,35 @@ export class DingTalkSheets {
         return result;
     }
 
-    private async observe(root: string, link: string, status: HTMLElement, current: () => boolean): Promise<void> {
-        if (!this.secret()) {
-            status.setText('已保存；权威同步结果尚未核实。');
-            return;
-        }
-        for (let attempt = 0; attempt < 12 && current(); attempt++) {
-            if (attempt) await new Promise(resolve => setTimeout(resolve, 1500));
+    private async observe(root: string, link: string, noteIndent: number, status: HTMLElement, current: () => boolean): Promise<void> {
+        if (!this.secret()) return;
+        for (let attempt = 0; attempt < 14 && current(); attempt++) {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, attempt === 1 ? 1500 : 5000));
             if (!current()) return;
             let response: ApiResponse;
             try { response = await this.call('GET', '?root=' + encodeURIComponent(root)); }
-            catch {
-                status.setText('已保存；暂时无法核对权威同步结果。');
-                return;
-            }
+            catch { return; }
+            if (!current()) return;
             const binding = response.status === 200 ? response.data?.binding : null;
-            if (!binding || typeof binding.url !== 'string' || !sameTarget(binding.url, link)) {
-                status.setText('已保存；正在等待后台发现并同步。');
-                continue;
-            }
+            if (!binding || typeof binding.url !== 'string' || !sameTarget(binding.url, link)) continue;
             if (binding.status === 'synced') {
+                if (binding.note_indent !== noteIndent) continue;
                 status.setText('已保存，钉钉表格已同步。');
                 return;
             }
             const messages: Record<string, string> = {
-                connection_required: '已保存；钉钉连接需要重新授权。',
-                permission_required: '已保存；当前账号无权同步。',
-                choose_sheet: '已保存；页签需要重新选择。',
-                target_changed: '已保存；钉钉页签内容已变化，暂未同步。',
-                rate_limited: '已保存；钉钉限流，后台稍后自动重试。',
-                waiting_source: '已保存；正在等待原件同步。',
+                connection_required: '设置已保存，钉钉连接需要重新授权。',
+                permission_required: '设置已保存，当前账号无权同步。',
+                choose_sheet: '设置已保存，页签需要重新选择。',
+                target_changed: '设置已保存，钉钉页签内容已变化，暂未同步。',
+                rate_limited: '设置已保存，钉钉限流，后台稍后自动重试。',
+                waiting_source: '设置已保存，正在等待原件同步。',
             };
             const result = typeof binding.status === 'string' ? messages[binding.status] : undefined;
             if (result) {
                 status.setText(result);
                 return;
             }
-            status.setText('已保存；后台正在核对并同步。');
         }
     }
 
@@ -158,17 +152,17 @@ export class DingTalkSheets {
         let active = true;
         modal.onClose = () => { active = false; if (this.panel === modal) this.panel = undefined; };
 
-        const save = async (link: string) => {
+        const save = async (link: string, noteIndent: number) => {
             message.setText('正在保存…');
             await this.store.load('sheet-bind');
             if (!active || !target.current()) return;
             if (!this.store.sheetSourceReady(target.root)) throw Error('等待原件同步，请核对事项标题和层级。');
-            await this.store.setSheetPublication(target.root, link, indent.valueAsNumber);
+            await this.store.setSheetPublication(target.root, link, noteIndent);
             if (!active || !target.current()) return;
             el.empty();
-            const status = el.createEl('p', { text: '已保存；正在核对权威同步结果。', attr: { role: 'status' } });
+            const status = el.createEl('p', { text: waiting, attr: { role: 'status' } });
             el.createEl('a', { text: '打开表格', href: link, attr: { target: '_blank', rel: 'noopener' } });
-            void this.observe(target.root, link, status, () => active && target.current());
+            void this.observe(target.root, link, noteIndent, status, () => active && target.current());
         };
 
         confirm.onclick = async () => {
@@ -177,14 +171,17 @@ export class DingTalkSheets {
             message.setText('正在读取页签…');
             try {
                 const parsed = parseLink(input.value);
+                const noteIndent = indent.valueAsNumber;
+                if (!Number.isInteger(noteIndent) || noteIndent < 1 || noteIndent > 20)
+                    throw Error('附注缩进请输入 1–20 个全角空格。');
                 if (parsed.sheet !== null) {
-                    await save(parsed.link);
+                    await save(parsed.link, noteIndent);
                     return;
                 }
                 const tabs = await this.choices(parsed.link);
                 if (!active || !target.current()) return;
                 if (tabs.length === 1) {
-                    await save(exactLink(parsed.url, tabs[0]!.id));
+                    await save(exactLink(parsed.url, tabs[0]!.id), noteIndent);
                     return;
                 }
                 message.setText('选择要同步的页签');
@@ -197,7 +194,7 @@ export class DingTalkSheets {
                     button.onclick = async () => {
                         if (!active || !target.current() || button.disabled) return;
                         choices.querySelectorAll<HTMLButtonElement>('button').forEach(option => { option.disabled = true; });
-                        try { await save(exactLink(parsed.url, tab.id)); }
+                        try { await save(exactLink(parsed.url, tab.id), noteIndent); }
                         catch (error) {
                             if (active) {
                                 message.setText(error instanceof Error ? error.message : '暂时无法保存，请重试。');
