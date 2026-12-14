@@ -1,5 +1,7 @@
 import { resolveSubpath, type App, type CachedMetadata, type TFile } from 'obsidian';
 import { parser } from '@lezer/markdown';
+import { recentReviewParts } from './journalReview';
+import type { ReadAloudText } from './readAloud';
 
 /** Only native block embeds; code examples and comments are not transclusions. */
 export function blockEmbeds(source: string): Array<{ from: number; to: number; path: string; id: string }> {
@@ -22,6 +24,13 @@ export function blockEmbeds(source: string): Array<{ from: number; to: number; p
 
 interface Snapshot { data: string; cache: CachedMetadata; mtime: number }
 
+function reviewBody(data: string, cache: CachedMetadata): string | null {
+	const section = resolveSubpath(cache, '#回顾');
+	if (section?.type !== 'heading') return null;
+	return data.slice(section.current.position.end.offset, section.end?.offset)
+		.replace(/[ \t]*\^[A-Za-z0-9-]+[ \t]*(?=\r?$)/gm, '').trim();
+}
+
 /** Preload just the referenced files, so the eventual iOS tap stays synchronous. */
 export class ReadAloudEmbeds {
 	private snapshots = new Map<TFile, Snapshot>();
@@ -33,6 +42,12 @@ export class ReadAloudEmbeds {
 	constructor(private app: Pick<App, 'metadataCache' | 'vault'>) {}
 
 	prepare(source: string, sourcePath: string): void {
+		// Only the first day needs to be ready inside the iOS tap.
+		const review = recentReviewParts(source, sourcePath);
+		if (review) {
+			const first = this.destination(review.first, sourcePath);
+			if (first) { this.watched.add(first); this.load(first); }
+		}
 		for (const embed of blockEmbeds(source)) {
 			const file = this.destination(embed.path, sourcePath);
 			if (file) { this.watched.add(file); this.load(file); }
@@ -55,7 +70,43 @@ export class ReadAloudEmbeds {
 		this.snapshots.delete(file); this.loading.delete(file);
 	}
 
-	resolve(source: string, sourcePath: string): { text: string; missing: number; preparing: boolean } {
+	resolve(source: string, sourcePath: string): ReadAloudText {
+		const review = recentReviewParts(source, sourcePath);
+		if (!review) return this.resolveBlocks(source, sourcePath);
+		const before = this.resolveBlocks(review.before, sourcePath);
+		const after = this.resolveBlocks(review.after, sourcePath);
+		const file = this.destination(review.first, sourcePath);
+		const snapshot = file && this.snapshots.get(file);
+		let first: string | null = null;
+		if (file && snapshot?.mtime !== file.stat.mtime) {
+			this.watched.add(file);
+			this.load(file);
+			if (!this.failed.has(file)) return { text: '', missing: 0, preparing: true };
+		} else if (snapshot) first = reviewBody(snapshot.data, snapshot.cache);
+		return {
+			text: before.text + '\n' + (first ?? '（嵌入内容暂不可用。）'),
+			preparing: before.preparing || after.preparing,
+			missing: before.missing + after.missing + (first === null ? 1 : 0),
+			remaining: this.remainingReviews(review.refs, sourcePath, after.text),
+		};
+	}
+
+	private async *remainingReviews(refs: Iterable<RegExpMatchArray>, sourcePath: string, after: string) {
+		for (const ref of refs) {
+			const file = this.destination(ref[1]!, sourcePath);
+			let body: string | null = null;
+			if (file) {
+				const mtime = file.stat.mtime;
+				const data = await this.app.vault.cachedRead(file);
+				const cache = this.app.metadataCache.getFileCache(file);
+				if (cache && mtime === file.stat.mtime && this.indexed(file)) body = reviewBody(data, cache);
+			}
+			yield body ?? '（嵌入内容暂不可用。）';
+		}
+		if (after.trim()) yield after;
+	}
+
+	private resolveBlocks(source: string, sourcePath: string) {
 		let text = '', cursor = 0, missing = 0, preparing = false;
 		for (const embed of blockEmbeds(source)) {
 			text += source.slice(cursor, embed.from);

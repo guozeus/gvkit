@@ -13,6 +13,18 @@ const pageSize = 300;
 const indexKey = 'gvkit-journal-review-index';
 type ReviewIndex = Record<string, { mtime: number; hasReview: boolean }>;
 
+// Only the generated rows of the recent page are a sequence of spoken reviews.
+export function recentReviewParts(source: string, path: string) {
+	if (path !== latestPath) return;
+	const from = source.indexOf(start);
+	const to = source.indexOf(end);
+	if (from < 0 || to < from) return;
+	const refs = source.slice(from + start.length, to).matchAll(/^!\[\[([^\[\]#|\r\n]+)#回顾\]\]\r?$/gm);
+	const first = refs.next().value?.[1];
+	if (!first) return;
+	return { first, refs, before: source.slice(0, from), after: source.slice(to + end.length) };
+}
+
 function hasReview(cache: CachedMetadata): boolean {
 	const headings = cache.headings ?? [];
 	const review = headings.find(heading => heading.heading === '回顾');
@@ -24,7 +36,7 @@ function hasReview(cache: CachedMetadata): boolean {
 }
 
 // Only the generated references belong to GVKit. Keep frontmatter and personal notes.
-function updateSection(source: string, generated: string): string {
+function updateSection(source: string, generated: string, page: number): string {
 	const from = source.indexOf(start);
 	const to = source.indexOf(end);
 	if (from < 0 && to < 0) return source + (source ? '\n\n' : '') + generated + '\n';
@@ -35,7 +47,7 @@ function updateSection(source: string, generated: string): string {
 	const lines = source.slice(from + start.length, to).split(/\r?\n/).filter(line => line.trim());
 	const date = /^## \d{4}-\d{2}-\d{2}$/;
 	if (!lines.every((line, i) => date.test(line)
-		|| (date.test(lines[i - 1] ?? '') && /^!\[\[[^\[\]#|]+#回顾\]\]$/.test(line))
+		|| ((page === 0 || date.test(lines[i - 1] ?? '')) && /^!\[\[[^\[\]#|]+#回顾\]\]$/.test(line))
 		|| /^\[\[日志\/基础日记\/回顾整理\/历史回顾纵览-\d+\|历史回顾纵览-\d+\]\]$/.test(line)))
 		throw new Error('纵览自动引用区内有手写内容');
 	return source.slice(0, from) + generated + source.slice(to + end.length);
@@ -76,7 +88,7 @@ async function refreshPages(app: App): Promise<void> {
 	for (const page of indices) {
 		const path = folder + '/' + (page ? history(page) : recent) + '.md';
 		const entries = reviews.slice(page * pageSize, (page + 1) * pageSize)
-			.map(file => '## ' + file.basename + '\n\n![[' + file.path.slice(0, -3) + '#回顾]]');
+			.map(file => (page ? '## ' + file.basename + '\n\n' : '') + '![[' + file.path.slice(0, -3) + '#回顾]]');
 		if (page + 1 < pages) entries.push('[[' + folder + '/' + history(page + 1) + '|' + history(page + 1) + ']]');
 		const generated = [start, ...entries, end].join('\n\n');
 		const file = vault.getFileByPath(path);
@@ -84,8 +96,8 @@ async function refreshPages(app: App): Promise<void> {
 		else {
 			const current = await vault.cachedRead(file);
 			if (page >= pages && !current.includes(start)) continue;
-			if (updateSection(current, generated) !== current)
-				await vault.process(file, text => updateSection(text, generated));
+			if (updateSection(current, generated, page) !== current)
+				await vault.process(file, text => updateSection(text, generated, page));
 		}
 	}
 }
@@ -110,6 +122,7 @@ export function registerJournalReview(plugin: Plugin): void {
 		const view = workspace.getActiveViewOfType(MarkdownView);
 		if (!view?.file) return;
 		const { leaf, file } = view;
+		view.containerEl.classList.toggle('gvkit-recent-review', file.path === latestPath);
 		if (opened.get(leaf) === file.path) return;
 		opened.set(leaf, file.path);
 		if (file.path === latestPath || (file.parent?.path === folder && historyName.test(file.name)))
@@ -149,9 +162,14 @@ export function registerJournalReview(plugin: Plugin): void {
 		for (const leaf of workspace.getLeavesOfType('markdown')) {
 			const path = leaf.getViewState().state?.file;
 			if (typeof path === 'string') opened.set(leaf, path);
+			if (path === latestPath) leaf.view.containerEl.classList.add('gvkit-recent-review');
 		}
 		plugin.registerEvent(workspace.on('file-open', onOpen));
 		plugin.registerEvent(workspace.on('active-leaf-change', onOpen));
 	});
-	plugin.register(() => { disposed = true; for (const button of buttons.values()) button.remove(); });
+	plugin.register(() => {
+		disposed = true;
+		for (const button of buttons.values()) button.remove();
+		for (const leaf of workspace.getLeavesOfType('markdown')) leaf.view.containerEl.classList.remove('gvkit-recent-review');
+	});
 }

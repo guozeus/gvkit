@@ -5,7 +5,10 @@ import { build } from 'esbuild';
 const bundle = await build({ entryPoints: ['src/readAloudEmbeds.ts'], bundle: true, platform: 'node', format: 'esm', write: false,
 	plugins: [{ name: 'native-block-api', setup(b) {
 		b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'test' }));
-		b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `export function resolveSubpath(cache, subpath) {
+		b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
+		export class ItemView {} export class MarkdownView {} export class Notice {} export class TFile {} export class Vault {}
+		export function resolveSubpath(cache, subpath) {
+			if (subpath === '#回顾') return cache.review ?? null;
 			const id = subpath.slice(2).toLowerCase(), block = cache.blocks?.[id];
 			return block ? {type: 'block', block, start: block.position.start, end: block.position.end,
 				list: cache.listItems?.find(item => item.id?.toLowerCase() === id) ?? null} : null;
@@ -33,6 +36,28 @@ function harness() {
 	}, vault: { cachedRead: async (file: any) => { reads.push(file.path); return file.data; } } };
 	return { add, reads, app, resolver: new ReadAloudEmbeds(app) };
 }
+
+test('only recent generated rows read section bodies, loading the next day on demand', async () => {
+	const h = harness(), root = '日志/基础日记/', latest = root + '回顾整理/最近回顾纵览.md';
+	const days = ['2025/12/2025-12-25', '2025-12-23'];
+	for (const [i, day] of days.entries()) {
+		const file = h.add(root + day + '.md', '合成正文' + i + '。');
+		file.data = file.data.replace('# 日志', '# 回顾');
+		file.cache.review = { type: 'heading', current: { position: { end: { offset: 4 } } },
+			end: { offset: file.data.indexOf('\n\n不要') } };
+	}
+	const source = ['前言', '<!-- gvkit-review:start -->', ...days.map(day => '![[' + root + day + '#回顾]]'),
+		'[[历史回顾纵览-1]]', '<!-- gvkit-review:end -->', '后记'].join('\n');
+	assert.equal(h.resolver.resolve(source, root + '回顾整理/历史回顾纵览-1.md').text, source);
+	h.resolver.prepare(source, latest); await settle();
+	const result = h.resolver.resolve(source, latest);
+	assert.equal(result.text.trim(), '前言\n\n合成正文0。');
+	assert.deepEqual(h.reads, [root + days[0] + '.md']);
+	assert.equal((await result.remaining.next()).value, '合成正文1。');
+	assert.equal((await result.remaining.next()).value.trim(), '后记');
+	assert.equal((await result.remaining.next()).done, true);
+	h.resolver.destroy();
+});
 
 test('24 mixed embeds preserve exact order and repetitions; only referenced files are read', async () => {
 	const h = harness();

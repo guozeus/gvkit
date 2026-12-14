@@ -52,9 +52,16 @@ export function speechChunks(text: string): string[] {
 	return chunks;
 }
 
+export interface ReadAloudText {
+	text: string;
+	missing: number;
+	preparing: boolean;
+	remaining?: AsyncIterator<string>;
+}
+
 export interface ReadAloudHost {
 	prepareText?(view: MarkdownView): void;
-	getText?(view: MarkdownView): { text: string; missing: number; preparing: boolean };
+	getText?(view: MarkdownView): ReadAloudText;
 	getPreferences?(): ReadAloudPreferences;
 	getLeaves(): WorkspaceLeaf[];
 	getActiveView(): MarkdownView | null;
@@ -122,7 +129,8 @@ export class DocumentReadAloud {
 			if (resolved?.missing) this.host.notify('有 ' + resolved.missing + ' 处嵌入未找到正文，将读出缺失提示。');
 			const text = spokenMarkdown(resolved?.text ?? entry.view.getViewData());
 			const chunks = speechChunks(text);
-			if (!chunks.length) { this.host.notify('当前文档没有可朗读的正文。'); return; }
+			const remaining = resolved?.remaining;
+			if (!chunks.length && !remaining) { this.host.notify('当前文档没有可朗读的正文。'); return; }
 			const preferences = this.host.getPreferences?.() ?? { voiceURI: '', rate: 1, pitch: 1 };
 			const voice = preferences.voiceURI ? synth.getVoices().find(value => value.voiceURI === preferences.voiceURI) : undefined;
 			const playback: Playback = { entry, file: entry.view.file, synth, utterance: null, timer: null, chunk: fromChunk };
@@ -132,6 +140,15 @@ export class DocumentReadAloud {
 			let index = Math.max(0, Math.min(fromChunk, chunks.length - 1));
 			const next = () => {
 				if (this.playback !== playback) return;
+				if (index >= chunks.length && remaining) {
+					void remaining.next().then(part => {
+						if (this.playback !== playback) return;
+						if (part.done) { this.stop(); return; }
+						chunks.push(...speechChunks(spokenMarkdown(part.value)));
+						next();
+					}).catch(() => this.fail(playback));
+					return;
+				}
 				playback.chunk = index;
 				const chunk = chunks[index++];
 				if (chunk === undefined) { this.stop(); return; }
