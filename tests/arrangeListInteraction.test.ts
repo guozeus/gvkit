@@ -205,6 +205,42 @@ test('list drag preview follows the viewport while ordinary gestures and reminde
 		assert.equal(window.document.querySelector('.gvkit-arrange-drag-preview'), null);
 		assert.equal(store.state.order.indexOf(second), store.state.order.indexOf(first) + 1);
 
+		// Checked siblings retain a place in the child list, independent of the active main list.
+		const doneA = await store.create('Done A', parent);
+		const doneB = await store.create('Done B', parent);
+		await store.complete(doneA, true); await store.complete(doneB, true);
+		await view.reload(); await view.select(parent);
+		const activeOrder = [...store.state.order];
+		const checkedState = () => store.directChildren(parent, true).filter((i: any) => i.completedAt)
+			.map((i: any) => [i.id, i.completedAt]).sort();
+		const completed = checkedState();
+		const childRow = (id: string) => view.currentPane.children.querySelector(`[data-id="${id}"]`)!;
+		const pointAt = (id: string) => {
+			const hit = childRow(id);
+			hit.getBoundingClientRect = () => ({ top: 100, height: 44 } as any);
+			window.document.elementFromPoint = () => hit;
+		};
+		pointAt(doneB);
+		pointer(childRow(doneA), 'pointerdown', 100, 65);
+		pointer(window.document, 'pointermove', 100, 140);
+		assert.ok(window.document.querySelector('.gvkit-arrange-drag-preview'), 'checked child can start a mouse drag');
+		pointer(window.document, 'pointerup', 100, 140);
+		while (view.busy) await new Promise(resolve => setTimeout(resolve, 1));
+		assert.deepEqual(store.directChildren(parent, true).map((i: any) => i.id), [laterChild, first, doneB, doneA]);
+		platform.isMobileApp = true;
+		pointAt(first);
+		const checkedLabel = childRow(doneA).querySelector('.gvkit-arrange-title')!;
+		dragTouch(checkedLabel, 'touchstart', 100, 170); await waitHold();
+		dragTouch(checkedLabel, 'touchmove', 100, 110);
+		dragTouch(checkedLabel, 'touchend', 100, 110);
+		while (view.busy) await new Promise(resolve => setTimeout(resolve, 1));
+		const afterMove = new ArrangeStore(app); await afterMove.load();
+		assert.deepEqual(afterMove.directChildren(parent, true).map((i: any) => i.id), [laterChild, doneA, first, doneB]);
+		assert.deepEqual(afterMove.directChildren(parent, false).map((i: any) => i.id), [laterChild, first]);
+		assert.deepEqual(afterMove.state.order, activeOrder);
+		assert.deepEqual(checkedState(), completed);
+		await view.select(null);
+
 		// Follow the actual grip and row buttons through two levels of mobile detail.
 		platform.isMobileApp = true;
 		const grandchild = await store.create('Grandchild', first);

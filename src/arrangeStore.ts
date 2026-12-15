@@ -1170,12 +1170,14 @@ export class ArrangeStore {
 		return this.serial('moveChild', async () => {
 			const item = this.items.find(candidate => candidate.id === id);
 			const target = before ? this.items.find(candidate => candidate.id === before) : undefined;
-			if (!item || item.parent !== parentId || item.completedAt || item.pinned || (before && target?.parent !== parentId)) return;
+			if (!item || item.parent !== parentId || item.pinned || (before && target?.parent !== parentId)) return;
 			const slots = this.materializeChildOrder(parentId);
 			const nextSlots = moveInOrder(slots, this.childSlotItems(parentId), baseIdentity(item), target && baseIdentity(target), after);
 			this.state.childOrders = { ...this.state.childOrders, [parentId]: nextSlots };
 			const previous = this.state.order;
-			const next = previous.includes(id) ? moveInOrder(previous, this.items, id, before, after) : previous;
+			// Completed rows have a child slot but no position in the active main list.
+			const next = previous.includes(id) && !item.completedAt && !target?.completedAt
+				? moveInOrder(previous, this.items, id, before, after) : previous;
 			this.state.order = next;
 			const changed = !sameValue(previous, next);
 			await this.saveState('move_child', changed ? { kind: 'move', ids: [id], before, after, pins: this.pins() } : undefined);

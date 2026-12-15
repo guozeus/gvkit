@@ -1671,7 +1671,9 @@ export class ArrangeView extends ItemView {
 			let lastX = x, lastY = y;
 			const pressedBounds = row.getBoundingClientRect();
 			let preview: HTMLElement | null = null;
-			const canDrag = () => Boolean(row.parentElement && !this.busy && !inMulti && !item.pinned && !item.completedAt
+			const childList = source !== 'main';
+			const dropRows = '.gvkit-arrange-row:not(.gvkit-arrange-daily-goal)' + (childList ? '' : ':not(.is-completed)');
+			const canDrag = () => Boolean(row.parentElement && !this.busy && !inMulti && !item.pinned && (childList || !item.completedAt)
 				&& !row.classList.contains('gvkit-arrange-daily-goal'));
 			const beginDrag = () => {
 				if (!canDrag()) return;
@@ -1737,17 +1739,17 @@ export class ArrangeView extends ItemView {
 				if (preview) preview.style.transform = `translate3d(${clientX - x}px, ${clientY - y}px, 0)`;
 				target?.removeClass('is-drop-target');
 				const container = row.parentElement!;
-				const first = container.querySelector<HTMLElement>('.gvkit-arrange-row:not(.is-completed):not(.gvkit-arrange-daily-goal)');
+				const first = container.querySelector<HTMLElement>(dropRows);
 				const scroller = row.closest<HTMLElement>('.gvkit-arrange-detail-scroll') ?? this.list;
 				const bounds = scroller.getBoundingClientRect();
 				// Above the list remains a real top destination, even outside the pane.
 				topDrop = Boolean(first && clientY <= Math.max(bounds.top, first === row ? container.getBoundingClientRect().top : first.getBoundingClientRect().top));
 				if (topDrop) {
-					target = container.querySelector<HTMLElement>('.gvkit-arrange-row:not(.is-completed):not(.is-pinned):not(.is-dragging):not(.gvkit-arrange-daily-goal)');
+					target = container.querySelector<HTMLElement>(dropRows + ':not(.is-pinned):not(.is-dragging)');
 					after = false;
 				} else {
 					const hit = doc.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('.gvkit-arrange-row');
-					target = hit && hit !== row && hit.parentElement === container && !hit.classList.contains('is-completed') ? hit : null;
+					target = hit && hit !== row && hit.parentElement === container && (childList || !hit.classList.contains('is-completed')) ? hit : null;
 					after = Boolean(target && clientY > target.getBoundingClientRect().top + target.getBoundingClientRect().height / 2);
 				}
 				target?.addClass('is-drop-target');
