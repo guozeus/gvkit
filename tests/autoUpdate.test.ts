@@ -75,15 +75,15 @@ function fixture(fault = '') {
 		latest: (v: string) => { latest = v; }, advance: (v: number) => { ticks += v; } };
 }
 
-test('startup, visible resume and reconnect coalesce; hourly check activates a newer stable package', async () => {
+test('startup, visible resume and reconnect coalesce; reconnect activates a newer stable package', async () => {
 	const f = fixture();
 	f.latest(f.old);
 	await f.scheduled.get(1500)!();
 	await Promise.all([f.events.get('visibilitychange')!(), f.events.get('online')!()]);
 	assert.equal(f.requests.length, 1);
 	f.win.navigator.onLine = false;
-	f.advance(3_600_000);
-	await f.scheduled.get(3_600_000)!();
+	f.advance(1_200_000);
+	await f.scheduled.get(1_200_000)!();
 	assert.equal(f.requests.length, 1);
 	f.win.navigator.onLine = true;
 	f.latest(f.target);
@@ -91,19 +91,46 @@ test('startup, visible resume and reconnect coalesce; hourly check activates a n
 	assert.equal(f.loaded().runningVersion, f.target);
 	assert.deepEqual(f.disk, f.files(f.target));
 });
-test('wait for pending work and Sync; an externally delivered complete package needs no writes', async () => {
+test('20-minute check upgrades a BRAT-formatted manifest even during Sync and user activity', async () => {
 	const f = fixture();
+	f.latest(f.old);
+	await f.scheduled.get(1500)!();
 	f.busy(true);
+	f.sync('syncing');
+	f.doc.hidden = true;
+	f.disk['manifest.json'] = JSON.stringify(JSON.parse(f.disk['manifest.json']!), null, 4);
+	f.latest(f.target);
+	f.advance(1_200_000);
+	await f.scheduled.get(1_200_000)!();
+	assert.deepEqual(f.disk, f.files(f.target));
+	assert.equal(f.loaded().runningVersion, f.target);
+});
+test('a complete externally delivered package reloads without rewriting its formatted manifest', async () => {
+	const f = fixture();
+	Object.assign(f.disk, f.files(f.target));
+	f.disk['manifest.json'] = JSON.stringify(JSON.parse(f.disk['manifest.json']!), null, 4);
 	await f.scheduled.get(1500)!();
 	assert.deepEqual(f.writes, []);
-	f.busy(false); f.sync('syncing');
-	await f.scheduled.get(15_000)!();
-	assert.equal(f.loaded(), f.plugin);
-	Object.assign(f.disk, f.files(f.target));
-	f.sync('paused');
-	await f.scheduled.get(15_000)!();
-	assert.deepEqual(f.writes, []);
 	assert.equal(f.loaded().runningVersion, f.target);
+});
+for (const name of ['main.js', 'styles.css', 'manifest.json']) {
+	test('do not overwrite unknown contents in ' + name, async () => {
+		const f = fixture();
+		f.disk[name] = name === 'manifest.json'
+			? JSON.stringify({ ...JSON.parse(f.disk[name]!), minAppVersion: '1.0.0' })
+			: f.disk[name] + ' ';
+		await f.scheduled.get(1500)!();
+		assert.deepEqual(f.writes, []);
+		assert.equal(f.loaded(), f.plugin);
+		assert.ok(f.scheduled.has(300_000));
+	});
+}
+test('restore the complete previous release if replacing an absent stylesheet is interrupted', async () => {
+	const f = fixture('write');
+	delete f.disk['styles.css'];
+	await f.scheduled.get(1500)!();
+	assert.deepEqual(f.disk, f.files(f.old));
+	assert.equal(f.loaded().runningVersion, f.old);
 });
 for (const fault of ['partial', 'prerelease', 'write', 'load']) {
 	test('old version survives ' + fault, async () => {
@@ -120,20 +147,20 @@ test('skip downgrades of running code and of a newer synchronized installation',
 	await f.scheduled.get(1500)!();
 	f.latest(f.target);
 	Object.assign(f.disk, f.files(f.target.split('.')[0] + '.3.0'));
-	f.advance(3_600_000);
-	await f.scheduled.get(3_600_000)!();
+	f.advance(1_200_000);
+	await f.scheduled.get(1_200_000)!();
 	assert.deepEqual(f.writes, []);
 	assert.equal(f.loaded(), f.plugin);
 });
-test('hourly timer completes a partial Sync delivery before switching the active instance', async () => {
+test('20-minute timer completes a partial Sync delivery before switching the active instance', async () => {
 	const f = fixture();
 	f.latest(f.old);
 	await f.scheduled.get(1500)!();
 	f.latest(f.target);
 	f.disk['manifest.json'] = f.files(f.target)['manifest.json']!;
 	delete f.disk['styles.css'];
-	f.advance(3_600_000);
-	await f.scheduled.get(3_600_000)!();
+	f.advance(1_200_000);
+	await f.scheduled.get(1_200_000)!();
 	assert.deepEqual(f.writes, ['main.js', 'styles.css']);
 	assert.deepEqual(f.disk, f.files(f.target));
 	assert.equal(f.loaded().runningVersion, f.target);

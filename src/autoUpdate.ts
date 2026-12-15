@@ -22,7 +22,7 @@ interface Manager {
 	enabledPlugins: Set<string>;
 }
 type Host = App & { plugins?: Manager };
-const hour = 3_600_000;
+const checkInterval = 20 * 60_000;
 const cooldown = 60_000;
 // A failed reload can create a fresh instance of the old plugin in the same app.
 const lastCheck = Symbol.for('gvkit.lastReleaseCheck');
@@ -64,6 +64,13 @@ async function download(release: Release): Promise<Bundle> {
 	return bundle;
 }
 
+// BRAT may reserialize the release manifest with different indentation.
+function matches(name: FileName, disk: string | null, release: Bundle): boolean {
+	if (disk === release[name]) return true;
+	return name === 'manifest.json' && disk !== null
+		&& JSON.stringify(JSON.parse(disk)) === JSON.stringify(JSON.parse(release[name]));
+}
+
 /** Capture transient UI state synchronously; user operations never gate an update. */
 export function registerAutoUpdate(plugin: LoadedPlugin, captureReloadState: () => void, cancelReloadState: () => void): void {
 	const app = plugin.app as Host & { [lastCheck]?: number };
@@ -80,10 +87,14 @@ export function registerAutoUpdate(plugin: LoadedPlugin, captureReloadState: () 
 
 	function current(): boolean { return !disposed && manager!.getPlugin(id) === plugin && manager!.enabledPlugins.has(id); }
 
+	async function readFile(path: string): Promise<string | null> {
+		return await adapter.exists(path) ? adapter.read(path) : null;
+	}
+
 	async function readFiles(): Promise<Record<FileName, string | null>> {
 		const entries = await Promise.all(files.map(async name => {
 			const path = dir + '/' + name;
-			return [name, await adapter.exists(path) ? await adapter.read(path) : null];
+			return [name, await readFile(path)];
 		}));
 		return Object.fromEntries(entries);
 	}
@@ -100,10 +111,13 @@ export function registerAutoUpdate(plugin: LoadedPlugin, captureReloadState: () 
 
 	async function install(version: string, target: Bundle, previous: Bundle): Promise<void> {
 		const before = await readFiles();
-		const completeOld = files.every(name => before[name] === previous[name]);
-		const completeNew = files.every(name => before[name] === target[name]);
-		// BRAT/Sync may be installing concurrently. Never adopt or overwrite a mixed package.
-		if (!completeOld && !completeNew) throw Error('GVKit files changed by another installer');
+		// Interrupted Sync can leave parts of both releases. Only repair known
+		// files or an absent stylesheet. Never run a mixed or unverified bundle.
+		for (const name of files) {
+			if (name === 'styles.css' && before[name] === null) continue;
+			if (!matches(name, before[name], previous) && !matches(name, before[name], target))
+				throw Error('GVKit external install conflict: ' + name);
+		}
 		if (!current()) return;
 		let disabled = false;
 		try {
@@ -115,13 +129,13 @@ export function registerAutoUpdate(plugin: LoadedPlugin, captureReloadState: () 
 			disabled = true;
 			if (manager!.getPlugin(id)) throw Error('GVKit still loaded after disable');
 			for (const name of files) {
-					const path = dir + '/' + name;
-					const disk = await adapter.read(path);
-					if (disk !== before[name] && disk !== target[name]) throw Error('GVKit external install conflict: ' + name);
-					if (disk !== target[name]) await adapter.write(path, target[name]);
+				const path = dir + '/' + name;
+				const disk = await readFile(path);
+				if (disk !== before[name] && disk !== target[name]) throw Error('GVKit external install conflict: ' + name);
+				if (!matches(name, disk, target)) await adapter.write(path, target[name]);
 			}
 			const installed = await readFiles();
-			if (files.some(name => installed[name] !== target[name])) throw Error('GVKit package changed during installation');
+			if (files.some(name => !matches(name, installed[name], target))) throw Error('GVKit package changed during installation');
 			await load(version);
 		} catch (error) {
 			if (!disabled && manager!.getPlugin(id) !== plugin) disabled = true;
@@ -136,7 +150,7 @@ export function registerAutoUpdate(plugin: LoadedPlugin, captureReloadState: () 
 						for (const name of files) {
 							if (disk[name] === previous[name]) continue;
 							const path = dir + '/' + name;
-							if (await adapter.read(path) !== disk[name]) throw Error('Package changed while restoring GVKit');
+							if (await readFile(path) !== disk[name]) throw Error('Package changed while restoring GVKit');
 							await adapter.write(path, previous[name]);
 						}
 						await load(runningVersion);
@@ -148,7 +162,7 @@ export function registerAutoUpdate(plugin: LoadedPlugin, captureReloadState: () 
 						if (typeof externalVersion === 'string' && stable(externalVersion)) {
 							const external = await download(await getRelease('tags/' + externalVersion));
 							const unchanged = await readFiles();
-							if (files.every(name => disk[name] === external[name] && unchanged[name] === disk[name])) {
+							if (files.every(name => matches(name, disk[name], external) && unchanged[name] === disk[name])) {
 								if (manager!.getPlugin(id)) await manager!.disablePlugin(id);
 								await load(externalVersion);
 								recovered = true;
@@ -198,7 +212,7 @@ export function registerAutoUpdate(plugin: LoadedPlugin, captureReloadState: () 
 	plugin.registerEvent(app.workspace.on('window-open', (_window, w) => listen(w.document)));
 	plugin.registerDomEvent(win, 'online', check);
 	plugin.registerDomEvent(win, 'pageshow', check);
-	plugin.registerInterval(win.setInterval(check, hour));
+	plugin.registerInterval(win.setInterval(check, checkInterval));
 	plugin.register(() => { disposed = true; win.clearTimeout(retry); });
 	app.workspace.onLayoutReady(() => later(1500));
 }
