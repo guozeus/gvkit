@@ -87,8 +87,12 @@ function applySelectedStyle(editor: EditorView, action: StyleAction): boolean {
 	const source = editor.state.doc.toString();
 	const result = applyStyleToSourceSelection(source, selection.from, selection.to, action);
 	if (result.source === source) return false;
+	// Keep CodeMirror's measured lines and scroll anchor outside the styled span.
+	let from = 0, to = source.length, end = result.source.length;
+	while (from < to && from < end && source[from] === result.source[from]) from++;
+	while (to > from && end > from && source[to - 1] === result.source[end - 1]) { to--; end--; }
 	editor.dispatch({
-		changes: { from: 0, to: source.length, insert: result.source },
+		changes: { from, to, insert: result.source.slice(from, end) },
 		selection: { anchor: result.selectionFrom, head: result.selectionTo },
 	});
 	return true;

@@ -177,7 +177,7 @@ class DetailPane {
 				if (this.rewards.nextElementSibling !== tools) this.root.insertBefore(this.rewards, tools);
 			} else if (this.rewards.parentElement !== tools) tools.insertBefore(this.rewards, this.actions);
 		};
-		this.observer = new ResizeObserver(placeRewards);
+		this.observer = new ResizeObserver(() => { placeRewards(); this.positionBodyTools(); });
 		this.observer.observe(tools);
 		placeRewards();
 
@@ -196,8 +196,10 @@ class DetailPane {
 			this.error.hidden = true; this.title.removeAttribute('aria-invalid');
 			this.scheduleSave(); this.host.fitCaret();
 		}, this.host.fitCaret, () => this.syncStyleTools('title'));
-		this.styleTools = this.scroll.createDiv({ cls: 'gvkit-arrange-style-tools', attr: { 'aria-label': '所选文字标色' } });
+		this.styleTools = this.root.createDiv({ cls: 'gvkit-arrange-style-tools', attr: { 'aria-label': '所选文字标色' } });
 		this.styleTools.hidden = true;
+		this.scroll.addEventListener('scroll', () => this.positionBodyTools());
+		this.observer.observe(this.scroll);
 		for (const action of colorActions) {
 			const button = iconButton(this.styleTools, action.title, action.icon, () => this.applyStyle(action.action));
 			button.addEventListener('pointerdown', event => event.preventDefault());
@@ -242,17 +244,42 @@ class DetailPane {
 		this.title.requestMeasure();
 	}
 
-	private syncStyleTools(changed?: 'title' | 'body'): void {
-		const editor = changed === 'title' ? this.title : changed === 'body' ? this.body : null;
-		if (editor?.focused) this.styleTarget = editor.hasSelection ? changed ?? null : null;
-		else if (changed === this.styleTarget && !editor?.hasSelection) this.styleTarget = null;
-		this.styleTools.hidden = this.styleTarget === null;
+	private syncStyleTools(changed: 'title' | 'body'): void {
+		const editor = this[changed];
+		if (editor.focused && editor.hasSelection) this.styleTarget = changed;
+		else if (changed === this.styleTarget || editor.focused) this.styleTarget = null;
+		if (this.styleTarget === 'body') this.positionBodyTools();
+		else {
+			this.styleTools.style.inset = '';
+			this.styleTools.hidden = this.styleTarget === null;
+		}
+	}
+
+	private positionBodyTools(): void {
+		if (this.styleTarget !== 'body') return;
+		const tools = this.styleTools, selection = this.root.ownerDocument.getSelection();
+		const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+		if (!range || !this.body.editor.contentDOM.contains(range.commonAncestorContainer)) {
+			tools.hidden = true;
+			return;
+		}
+		const rect = range.getBoundingClientRect(), visible = this.scroll.getBoundingClientRect();
+		tools.hidden = rect.bottom <= visible.top || rect.top >= visible.bottom;
+		if (tools.hidden) return;
+
+		// The overlay belongs to the pane, outside the scrolling note. Anchor
+		// to the upper edge of the visible selection, including wrapped lines.
+		const pane = this.root.getBoundingClientRect();
+		const center = rect.left + rect.width / 2 - pane.left;
+		const left = Math.max(8, Math.min(center - tools.offsetWidth / 2, pane.width - tools.offsetWidth - 8));
+		const top = Math.max(0, Math.max(rect.top, visible.top) - pane.top - tools.offsetHeight - 8);
+		tools.style.inset = `${top}px auto auto ${left}px`;
 	}
 
 	private applyStyle(action: StyleAction): void {
 		const editor = this.styleTarget === 'title' ? this.title : this.styleTarget === 'body' ? this.body : null;
 		if (!editor?.applyStyle(action)) return;
-		this.error.hidden = true; this.scheduleSave(); editor.focus(); this.syncStyleTools(this.styleTarget ?? undefined);
+		this.error.hidden = true; this.scheduleSave(); editor.editor.focus();
 	}
 
 	private syncParent(item: ArrangeItem): void {
