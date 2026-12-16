@@ -6,7 +6,16 @@ export type SheetTarget = { root: string; current(): boolean };
 
 const SHEETS_API = 'https://grealm.net/collab-board/api/machine/sheets';
 const sheetLinkHint = '请在钉钉中打开目标页签，复制该页签的链接后粘贴。';
-const waiting = '设置已保存，等待后台核对。';
+const checkReasons: Record<string, string> = {
+    unbound: '页签尚未绑定，请稍后重新核对。',
+    settings_changed: '发布设置尚未同步，请稍后重新核对。',
+    waiting_source: '正在等待自御原件或发布设置同步。',
+    connection_required: '钉钉连接需要重新授权。',
+    permission_required: '当前账号无权同步。',
+    choose_sheet: '请重新选择目标页签。',
+    target_changed: '目标页签已变化。',
+    rate_limited: '钉钉限流，请稍后再试。',
+};
 type ParsedLink = { link: string; url: URL; sheet: string | null };
 type SheetChoice = { id: string; name: string };
 type ApiResponse = { status: number; data: any };
@@ -89,35 +98,70 @@ export class DingTalkSheets {
         return result;
     }
 
-    private async observe(root: string, link: string, noteIndent: number, status: HTMLElement, current: () => boolean): Promise<void> {
-        if (!this.secret()) return;
-        for (let attempt = 0; attempt < 14 && current(); attempt++) {
+    private async waitForSettings(root: string, link: string, noteIndent: number, current: () => boolean) {
+        for (let attempt = 0; attempt < 14; attempt++) {
             if (attempt) await new Promise(resolve => setTimeout(resolve, attempt === 1 ? 1500 : 5000));
             if (!current()) return;
-            let response: ApiResponse;
-            try { response = await this.call('GET', '?root=' + encodeURIComponent(root)); }
-            catch { return; }
+            const response = await this.call('GET', '?root=' + encodeURIComponent(root)).catch(() => {
+                throw Error('设置已保存，暂时无法读取同步状态，请检查连接后重新核对。');
+            });
+            if (response.status === 401 || response.status === 403) throw Error('设置已保存，当前设备无权读取同步状态。');
+            if (response.status !== 200) throw Error('设置已保存，暂时无法读取同步状态，请稍后重新核对。');
+            const binding = response.data?.binding;
+            if (binding?.root === root && sameTarget(binding.url, link) && binding.note_indent === noteIndent) return;
+        }
+        throw Error('设置已保存，等待同步超时，请稍后重新核对。');
+    }
+
+    private async check(root: string, link: string, noteIndent: number, status: HTMLElement, current: () => boolean) {
+        if (!this.secret()) {
+            status.setText('发布设置已保留，缺少设备认证，暂时无法核对。');
+            return;
+        }
+        const requestId = crypto.randomUUID();
+        const query = '/check?' + new URLSearchParams({ root, request_id: requestId });
+        const readReceipt = () => this.call('GET', query).catch(() => {
+            throw Error('暂时无法读取本次核对回执，请检查连接后重试。');
+        });
+        let bindingId: string | null = null;
+        let response: ApiResponse;
+        try {
+            response = await this.call('POST', '/check', { root, link, note_indent: noteIndent, request_id: requestId });
+        } catch {
+            // The POST may already have reached the service. Look up this same request.
             if (!current()) return;
-            const binding = response.status === 200 ? response.data?.binding : null;
-            if (!binding || typeof binding.url !== 'string' || !sameTarget(binding.url, link)) continue;
-            if (binding.status === 'synced') {
-                if (binding.note_indent !== noteIndent) continue;
-                status.setText('已保存，钉钉表格已同步。');
+            response = await readReceipt();
+        }
+        while (current()) {
+            if (response.status === 404) throw Error('找不到本次核对记录，请重新核对。');
+            if (response.status === 401 || response.status === 403) throw Error('当前设备无权核对。');
+            if (response.status !== 200) throw Error('暂时无法取得本次核对结果，请稍后重试。');
+            const result = response.data;
+            if (result?.request_id !== requestId || result.root !== root || !sameTarget(result.url, link)
+                || result.note_indent !== noteIndent || (bindingId !== null && bindingId !== result.binding_id))
+                throw Error('回执与本次核对不符，请重新核对。');
+            bindingId = result.binding_id;
+            if (result.status === 'blocked') {
+                const reason = typeof result.reason === 'string' ? result.reason : '';
+                status.setText(Object.prototype.hasOwnProperty.call(checkReasons, reason)
+                    ? checkReasons[reason]! : '本次核对未完成，请稍后重试。');
                 return;
             }
-            const messages: Record<string, string> = {
-                connection_required: '设置已保存，钉钉连接需要重新授权。',
-                permission_required: '设置已保存，当前账号无权同步。',
-                choose_sheet: '设置已保存，页签需要重新选择。',
-                target_changed: '设置已保存，钉钉页签内容已变化，暂未同步。',
-                rate_limited: '设置已保存，钉钉限流，后台稍后自动重试。',
-                waiting_source: '设置已保存，正在等待原件同步。',
-            };
-            const result = typeof binding.status === 'string' ? messages[binding.status] : undefined;
-            if (result) {
-                status.setText(result);
+            if (result.status === 'synced') {
+                const counts = [result.checked, result.added, result.corrected, result.moved, result.deleted];
+                if (typeof bindingId !== 'string' || !bindingId || !counts.every(n => Number.isSafeInteger(n) && n >= 0))
+                    throw Error('本次核对结果不完整，请重新核对。');
+                const changes = [[result.added, '补齐'], [result.corrected, '修正'],
+                    [result.moved, '移动'], [result.deleted, '删除']]
+                    .filter(([n]) => n > 0).map(([n, label]) => label + ' ' + n + ' 行');
+                status.setText('已核对 ' + result.checked + ' 行，' + (changes.join('，') || '内容一致') + '。');
                 return;
             }
+            if (result.status !== 'checking') throw Error('本次核对状态未知，请稍后重试。');
+            status.setText(bindingId ? '正在核对…' : '正在核对，等待发布设置同步…');
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            if (!current()) return;
+            response = await readReceipt();
         }
     }
 
@@ -153,16 +197,27 @@ export class DingTalkSheets {
         modal.onClose = () => { active = false; if (this.panel === modal) this.panel = undefined; };
 
         const save = async (link: string, noteIndent: number) => {
-            message.setText('正在保存…');
-            await this.store.load('sheet-bind');
-            if (!active || !target.current()) return;
-            if (!this.store.sheetSourceReady(target.root)) throw Error('等待原件同步，请核对事项标题和层级。');
-            await this.store.setSheetPublication(target.root, link, noteIndent);
-            if (!active || !target.current()) return;
+            const current = () => active && target.current();
+            const changed = link !== saved.url || noteIndent !== saved.noteIndent;
+            if (changed) {
+                message.setText('正在保存…');
+                await this.store.setSheetPublication(target.root, link, noteIndent);
+                if (!current()) return;
+            }
             el.empty();
-            const status = el.createEl('p', { text: waiting, attr: { role: 'status' } });
+            const status = el.createEl('p', { text: changed ? '设置已保存，正在等待同步…' : '正在核对…', attr: { role: 'status' } });
             el.createEl('a', { text: '打开表格', href: link, attr: { target: '_blank', rel: 'noopener' } });
-            void this.observe(target.root, link, noteIndent, status, () => active && target.current());
+            try {
+                if (changed && this.secret()) {
+                    await this.waitForSettings(target.root, link, noteIndent, current);
+                    if (!current()) return;
+                    status.setText('正在核对…');
+                }
+                await this.check(target.root, link, noteIndent, status, current);
+            }
+            catch (error) {
+                if (current()) status.setText(error instanceof Error ? error.message : '暂时无法取得本次核对结果。');
+            }
         };
 
         confirm.onclick = async () => {
