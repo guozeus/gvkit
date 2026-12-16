@@ -3,12 +3,12 @@ import { repeatLabel, type RepeatRule } from './arrangeRepeat';
 import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from './arrangeDatePicker';
 import { ArrangeRewardsView } from './arrangeRewardsView';
 import { REWARD_VALUES, rewardValue } from './arrangeRewards';
-import { ItemView, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type App, type Component, type SliderComponent } from 'obsidian';
+import { ItemView, MarkdownRenderer, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type App, type Component, type SliderComponent } from 'obsidian';
 import type { SheetTarget } from './dingtalkSheet';
 import type { ItemDocumentTarget } from './itemDocument';
 import { isItemDocumentEligible } from './itemDocumentCore';
 import type { CollabTarget } from './collabBoard';
-import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
+import { delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
 import { ARRANGE_STATE_PATH, ArrangeConfigError, ArrangeCreateError, ArrangeStore, type ArrangeBatchAction, type ArrangeBatchTarget, type ArrangeBatchResult } from './arrangeStore';
 import { configFingerprint, deviceArrangeTrace } from './arrangeTrace';
 import { ArrangeFeedback } from './arrangeFeedback';
@@ -42,8 +42,9 @@ function iconButton(parent: HTMLElement, label: string, icon: string, action: (e
 }
 
 function delegationButton(parent: HTMLElement, item: ArrangeItem, click: (event: MouseEvent) => void) {
-	const label = item.aiDelegated ? '取消本项交办' : item.aiInherited ? '随上级交办 · 单独交办本项' : '交办给 AI';
-	const button = iconButton(parent, label, 'bot', click);
+	const paused = (item.aiDelegated || item.aiInherited) && (item.aiPaused || item.pausedBy);
+	const label = paused ? '已暂停跟进' : item.aiDelegated ? '已交办 AI' : item.aiInherited ? '随上级交办' : '交办给 AI';
+	const button = iconButton(parent, label, paused ? 'circle-pause' : 'bot', click);
 	button.addClass('gvkit-delegation');
 	button.setAttribute('aria-pressed', String(Boolean(item.aiDelegated || item.aiInherited)));
 	button.title = label;
@@ -121,7 +122,14 @@ interface DetailPaneHost {
 	pull: (pane: DetailPane) => void;
 }
 
+function paneNote(item: ArrangeItem) {
+	return (item.aiDelegated || item.aiInherited || item.body.includes('[跟进会话](')) && !item.occurrenceOf
+		? delegationNote(item.body) : { owner: item.body, feedback: '' };
+}
+
 class DetailPane {
+	private replies!: HTMLElement;
+	private feedbackText = '';
 	readonly root: HTMLElement;
 	readonly scroll: HTMLElement;
 	readonly children: HTMLElement;
@@ -153,7 +161,7 @@ class DetailPane {
 		this.itemId = item.id;
 		this.itemPath = item.path;
 		this.savedTitle = item.titleMarkup ?? item.title;
-		this.savedBody = item.body;
+		this.savedBody = paneNote(item).owner;
 		this.root = parent.ownerDocument.createElement('section');
 		this.root.className = `gvkit-arrange-detail-pane is-${role}-pane`;
 		this.root.setAttribute('aria-label', role === 'parent' ? '上级事项详情' : '当前事项详情');
@@ -217,6 +225,8 @@ class DetailPane {
 		this.error.hidden = true;
 		this.preview = this.scroll.createDiv({ cls: 'gvkit-arrange-body', attr: { tabindex: '0', 'aria-label': '编辑事项正文' } });
 		this.body = this.createBody(item);
+		this.replies = this.scroll.createDiv('gvkit-director-replies');
+		this.replies.hidden = true;
 		this.children = this.scroll.createDiv('gvkit-arrange-children');
 		this.scroll.onclick = event => {
 			if (event.target === this.scroll && !window.getSelection()?.toString()) this.body.focus();
@@ -240,7 +250,7 @@ class DetailPane {
 	}
 
 	private createBody(item: ArrangeItem): ArrangeBodyEditor {
-		return new ArrangeBodyEditor(this.preview, item.body, this.host.store.state.bodyPlaceholder, this.host.app, item.path, this.host.component, () => {
+		return new ArrangeBodyEditor(this.preview, paneNote(item).owner, this.host.store.state.bodyPlaceholder, this.host.app, item.path, this.host.component, () => {
 			if (this.restoring) return;
 			this.error.hidden = true; this.scheduleSave();
 		}, this.host.fitCaret, () => {
@@ -309,13 +319,22 @@ class DetailPane {
 	refresh(item: ArrangeItem): void {
 		if (item.id !== this.itemId || this.destroyed) return;
 		const keep = this.keepEditor();
+		const { owner, feedback } = paneNote(item);
+		if (this.feedbackText !== feedback) {
+			this.feedbackText = feedback;
+			this.replies.empty(); this.replies.hidden = !feedback;
+			if (feedback) {
+				const block = this.replies.createDiv();
+				void MarkdownRenderer.render(this.host.app, feedback, block, item.path, this.host.component);
+			}
+		}
 		if (!keep) {
 			const styledTitle = item.titleMarkup ?? item.title;
 			if (this.title.value !== styledTitle) this.title.value = styledTitle;
-			if (this.body.value !== item.body) {
-				this.restoring = true; this.body.value = item.body; this.restoring = false;
+			if (this.body.value !== owner) {
+				this.restoring = true; this.body.value = owner; this.restoring = false;
 			}
-			this.savedTitle = item.titleMarkup ?? item.title; this.savedBody = item.body;
+			this.savedTitle = item.titleMarkup ?? item.title; this.savedBody = paneNote(item).owner;
 		}
 		this.itemPath = item.path;
 		this.resizeTitle();
@@ -398,7 +417,8 @@ class DetailPane {
 			if (title === this.savedTitle && body === this.savedBody) return true;
 			try {
 				const item = this.host.item(this.itemId);
-				await this.host.store.edit(this.itemId, title, body, item?.parent ?? null);
+				await this.host.store.edit(this.itemId, title, body, item?.parent ?? null,
+					Boolean(this.feedbackText || item?.aiDelegated || item?.aiInherited));
 				this.savedTitle = title; this.savedBody = body; this.error.hidden = true;
 			} catch (error) {
 				this.error.textContent = `${error instanceof Error ? error.message : '保存出错'}；输入已保留，离开编辑区可重试`;
@@ -1424,8 +1444,7 @@ export class ArrangeView extends ItemView {
 		const goal = scoped ? undefined : this.dailyGoalItem();
 		if (!this.choosingParent && scoped) {
 			const bar = this.list.createDiv('gvkit-arrange-scope');
-			bar.createSpan({ text: [this.delegatedOnly && '已交办 AI', this.projectsOnly && '开发工程'].filter(Boolean).join(' · ')
-				+ (this.delegatedOnly ? ' · 自动跟进尚未接通' : '') });
+			bar.createSpan({ text: [this.delegatedOnly && '已交办 AI', this.projectsOnly && '开发工程'].filter(Boolean).join(' · ') });
 			iconButton(bar, '退出筛选', 'x', () => {
 				if (this.delegatedOnly) void this.closeDirector();
 				else { this.projectsOnly = false; this.paintLists(); }
@@ -1987,6 +2006,14 @@ export class ArrangeView extends ItemView {
 			.then(ok => { if (ok && item.aiInherited) new Notice(item.aiDelegated ? '仍随上级交办' : '本项已单独交办'); });
 		if (!item.aiDelegated && !item.aiInherited) { save(); return; }
 		const menu = new Menu();
+		if (item.pausedBy) {
+			menu.addItem(entry => entry.setTitle('随上级暂停 · 查看上级').onClick(() => { void this.select(item.pausedBy!); }));
+		} else {
+			menu.addItem(entry => entry.setTitle(item.aiPaused ? '继续跟进' : '暂停跟进').onClick(() => {
+				void this.runWithPaneSave(pane, () => this.store.setDelegation(item.id, null, !item.aiPaused))
+					.then(ok => { if (ok) new Notice(item.aiPaused ? '已继续跟进' : '已暂停后续跟进'); });
+			}));
+		}
 		menu.addItem(entry => entry.setTitle(item.aiDelegated
 			? item.aiInherited ? '取消单独交办，仍随上级' : '取消交办'
 			: '随上级交办 · 单独交办本项').onClick(save));
@@ -2006,7 +2033,9 @@ export class ArrangeView extends ItemView {
 		});
 	}
 	private async copyItem(item: ArrangeItem, includeBody = false, pane = this.paneForItem(item.id)): Promise<void> {
-		const title = removeGvkitStyleMarkup(pane?.title.value ?? item.title), body = pane?.body.value ?? item.body;
+		const title = removeGvkitStyleMarkup(pane?.title.value ?? item.title);
+		const feedback = paneNote(item).feedback;
+		const body = pane ? pane.body.value + (feedback ? '\n\n' + feedback : '') : item.body;
 		try {
 			await navigator.clipboard.writeText(includeBody ? `${title}\n\n${body}` : title);
 			new Notice(includeBody ? '已复制标题及附注' : '已复制标题');

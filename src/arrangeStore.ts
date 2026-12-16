@@ -6,7 +6,7 @@ import { rewardRecord, rewardValue, type RewardRecord } from './arrangeRewards';
 import { App, getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder } from 'obsidian';
 import { createGvid, isUuidV7 } from './fileIdCore';
 import { ArrangeTrace, configFingerprint } from './arrangeTrace';
-import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
+import { delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
 import { removeGvkitStyleMarkup } from './formatting';
 
 export const ARRANGE_STATE_PATH = 'settings/gvkit/arrange.md';
@@ -393,7 +393,7 @@ export class ArrangeStore {
 				rewardPoints: rewardValue(fields.reward_points),
 				specialReminderAt: typeof fields.special_reminder_at === 'string' && Number.isFinite(Date.parse(fields.special_reminder_at)) ? fields.special_reminder_at : null,
 				pinned: fields.pinned === true, developmentCompleted: fields.development_completed === true,
-				aiDelegated: fields.ai_delegated === true, developmentProject: fields.development_project === true });
+				aiPaused: fields.ai_paused === true, aiDelegated: fields.ai_delegated === true, developmentProject: fields.development_project === true });
 			} catch (error) {
 				items.splice(startItems); rewards.splice(startRewards); archivedCompletions.splice(startArchived);
 				this.isolatedItems.set(file.path, '事项属性待确认');
@@ -426,10 +426,15 @@ export class ArrangeStore {
 		for (const item of items) {
 			const seen = new Set([item.id]);
 			let parent = item.parent;
+			let paused: string | undefined;
 			while (parent && !seen.has(parent)) {
 				seen.add(parent);
 				const ancestor = byId.get(parent);
-				if (ancestor?.aiDelegated) { item.aiInherited = true; break; }
+				if (ancestor?.aiPaused) paused = ancestor.id;
+				if (ancestor?.aiDelegated) {
+					item.aiInherited = true;
+					item.pausedBy = paused;
+				}
 				parent = ancestor?.parent ?? null;
 			}
 		}
@@ -760,7 +765,7 @@ export class ArrangeStore {
 			await this.load();
 		});
 	}
-	private async patch(id: string, changes: Record<string, unknown>, body?: string): Promise<void> {
+	private async patch(id: string, changes: Record<string, unknown>, body?: string, ownerOnly = false): Promise<void> {
 		await this.app.vault.process(this.file(id), source => {
 			const current = documentParts(source);
 			const item = this.items.find(value => value.id === id);
@@ -770,6 +775,11 @@ export class ArrangeStore {
 				if (!occurrence) throw Error('这次完成已被撤销，请刷新');
 				Object.assign(occurrence, changes, body !== undefined ? {body} : {});
 				return markdown(current.fields, current.body);
+			}
+			if (ownerOnly && body !== undefined) {
+				if (current.fields.gvid !== id || current.fields.gvkit_arrange !== true) throw Error('事项已变化，请刷新后重试');
+				const { feedback } = delegationNote(current.body);
+				if (feedback) body += '\n\n' + feedback;
 			}
 			const reopened = (current.fields.repeat_reopened as RepeatCompletion[] | undefined)?.find(value => value.id === current.fields.repeat_instance);
 			if (reopened) {
@@ -850,14 +860,14 @@ export class ArrangeStore {
 			return id;
 		});
 	}
-	edit(id: string, styledTitle: string, body: string, parent: string | null): Promise<void> {
+	edit(id: string, styledTitle: string, body: string, parent: string | null, ownerOnly = false): Promise<void> {
 		return this.serial('edit', async () => {
 			const titleMarkup = styledTitle.trim();
 			const title = removeGvkitStyleMarkup(titleMarkup).trim();
 			if (!title.trim()) throw Error('标题不能为空');
 			parent=this.items.find(value=>value.id===parent)?.occurrenceOf ?? parent;
 			if (!validParent(this.items, id, parent)) throw Error('不能将自己或自己的下级设为上级');
-			await this.patch(id, { title, title_markup: titleMarkup, parent }, body);
+			await this.patch(id, { title, title_markup: titleMarkup, parent }, body, ownerOnly);
 			await this.load();
 		});
 	}
@@ -1158,16 +1168,19 @@ export class ArrangeStore {
 			await this.load();
 		});
 	}
-	setDelegation(id: string, delegated: boolean): Promise<void> {
+	setDelegation(id: string, delegated: boolean | null, paused = false): Promise<void> {
 		return this.serial('setDelegation', async () => {
 			try {
 				await this.app.vault.process(this.file(id), source => {
 					const { fields, body } = documentParts(source);
 					if (fields.gvid !== id || fields.gvkit_arrange !== true) throw Error();
-					return markdown({ ...fields, ai_delegated: delegated }, body);
+					if (delegated !== null) fields.ai_delegated = delegated;
+					if (delegated === null || !delegated || fields.ai_paused === true) fields.ai_paused = paused;
+					return markdown(fields, body);
 				});
 				await this.load();
-				if (this.items.find(item => item.id === id)?.aiDelegated !== delegated) throw Error();
+				const updated = this.items.find(item => item.id === id);
+				if (!updated || updated.aiPaused !== paused || (delegated !== null && updated.aiDelegated !== delegated)) throw Error();
 			} catch { throw Error('交办状态保存出错，请刷新后重试'); }
 		});
 	}

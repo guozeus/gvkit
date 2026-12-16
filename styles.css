@@ -566,3 +566,4 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 	display: none;
 }
 .gvkit-arrange .gvkit-delegation[aria-pressed="true"] { color: #2563eb; }
+.gvkit-director-replies { padding-inline: 12px; overflow-wrap: anywhere; user-select: text; }

@@ -22,6 +22,16 @@ export interface ArrangeItem {
 	developmentProject?: boolean;
 	aiDelegated?: boolean;
 	aiInherited?: boolean;
+	aiPaused?: boolean;
+	pausedBy?: string;
+}
+
+/** Keep the latest feedback out of the editable owner text. */
+export function delegationNote(body: string) {
+	const divider = /^---[ \t]*\r?\n(?=(?:[ \t]*\r?\n)*【AI 回复】)/m.exec(body);
+	if (!divider) return { owner: body, feedback: '' };
+	const owner = body.slice(0, divider.index).replace(/(?:\r?\n){1,2}$/, '');
+	return { owner, feedback: body.slice(divider.index) };
 }
 
 export const ARRANGE_ACTIONS = ['parent', 'date', 'top', 'pin', 'changeParent', 'copy', 'archive', 'developmentCompleted', 'developmentProject', 'specialReminder'] as const;
