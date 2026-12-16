@@ -135,7 +135,7 @@ export class DingTalkSheets {
         modal.setTitle('发布到钉钉文档表格');
         const el = modal.contentEl;
         el.addClass('gvkit-sheet');
-        const message = el.createEl('p', { text: '粘贴钉钉表格链接' });
+        const message = el.createEl('p', { text: '直接粘贴钉钉表格链接并点「确定」，如果出现页签列表，点选要同步的页签即可。' });
         const input = el.createEl('input', { type: 'url', placeholder: '粘贴钉钉表格链接' });
         input.style.fontSize = '16px';
         input.value = saved.url;

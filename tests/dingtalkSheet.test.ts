@@ -72,6 +72,7 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
 
     try {
         let view = await open();
+        assert.match(document.body.textContent!, /粘贴钉钉表格链接.*确定.*页签列表.*点选要同步的页签/);
         const exact = `https://alidocs.dingtalk.com/i/nodes/${node}?sheetId=st-exact&iframeQuery=anchorId%3D123`;
         view.input.value = exact;
         await view.confirm.onclick!(new window.MouseEvent('click'));
