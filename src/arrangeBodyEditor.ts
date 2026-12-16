@@ -29,6 +29,13 @@ const markdown = parser.configure([GFM, arrangeSyntax]);
 // HTML blocks treat Markdown punctuation as literal; reuse Lezer's HTML tokens.
 const htmlInline = parser.configure({ remove: ['Emphasis', 'Link', 'Image', 'InlineCode', 'Escape', 'Entity', 'Autolink'] });
 
+const itemLinkPrefix = 'obsidian://gvkit-arrange?item=';
+
+export function arrangeItemLink(id: string, title: string): string {
+	const label = title.replace(/[\r\n]+/g, ' ').replace(/[\\[\]*_`~<|&=]/g, '\\$&');
+	return `[${label}](${itemLinkPrefix}${encodeURIComponent(id)})`;
+}
+
 function linkTarget(raw: string, auto = false): string {
 	if (raw.startsWith('<') && raw.endsWith('>')) raw = raw.slice(1, -1);
 	const text = document.createElement('textarea'); text.innerHTML = raw;
@@ -245,6 +252,12 @@ function parsedDocument(state: EditorState, app: App, path: string, component: C
 			href = linkTarget(href, name === 'Autolink');
 			if (href) {
 				hide(from, labelFrom); hide(labelTo, to);
+				if (href.startsWith(itemLinkPrefix)) {
+					// Keep the copied title literal, even when it contains Markdown or another URL.
+					for (const escape of node.getChildren('Escape')) hide(escape.from, escape.from + 1);
+					mark(labelFrom, labelTo, 'a', { href, class: 'gvkit-arrange-item-link' });
+					return false;
+				}
 				mark(labelFrom, labelTo, 'a', { href, 'data-href': href });
 			}
 		}
@@ -307,7 +320,7 @@ export class ArrangeBodyEditor {
 	readonly editor: EditorView;
 	readonly dom: HTMLElement;
 	private hint: string;
-	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, copy?: () => void, selectionChanged: () => void = () => {}) {
+	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, copy?: () => void, selectionChanged: () => void = () => {}, openItem?: (id: string) => void) {
 		this.hint = hint;
 		const parsed = StateField.define<DecorationSet>({
 			create: state => parsedDocument(state, app, path, component, copy),
@@ -335,7 +348,10 @@ export class ArrangeBodyEditor {
 				const href = link?.getAttribute('data-href') ?? link?.getAttribute('href');
 				if (!href) return false;
 				event.preventDefault();
-				if (/^[a-z][a-z0-9+.-]*:/i.test(href)) window.open(href, '_blank');
+				if (openItem && href.startsWith(itemLinkPrefix)) {
+					event.stopPropagation();
+					openItem(new URL(href).searchParams.get('item') ?? '');
+				} else if (/^[a-z][a-z0-9+.-]*:/i.test(href)) window.open(href, '_blank');
 				else void app.workspace.openLinkText(href, path, event.ctrlKey || event.metaKey);
 				return true;
 			} }),

@@ -12,12 +12,13 @@ import { delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE
 import { ARRANGE_STATE_PATH, ArrangeConfigError, ArrangeCreateError, ArrangeStore, type ArrangeBatchAction, type ArrangeBatchTarget, type ArrangeBatchResult } from './arrangeStore';
 import { configFingerprint, deviceArrangeTrace } from './arrangeTrace';
 import { ArrangeFeedback } from './arrangeFeedback';
-import { ArrangeBodyEditor, ArrangeTitleEditor } from './arrangeBodyEditor';
+import { ArrangeBodyEditor, arrangeItemLink, ArrangeTitleEditor } from './arrangeBodyEditor';
 import { ArrangeTips, renderArrangeTipsSettings } from './arrangeTips';
 import type { ArrangeComposerDraft } from './publishSettings';
 import { gvkitStyledTextSegments, removeGvkitStyleMarkup, type StyleAction } from './formatting';
 
 export const ARRANGE_VIEW = 'gvkit-arrange';
+const DETAIL_RATIO_KEY = 'gvkit-arrange-detail-ratio';
 const actions: Record<RowAction, { title: string; icon: string }> = {
 	parent: { title: '查看上级', icon: 'corner-left-up' }, date: { title: '设置日期', icon: 'calendar' },
 	top: { title: '置顶', icon: 'arrow-up-to-line' }, pin: { title: '钉住位置', icon: 'pin' },
@@ -113,6 +114,7 @@ interface DetailPaneHost {
 	children: (id: string) => ArrangeItem[];
 	row: (parent: HTMLElement, item: ArrangeItem, source: RowSource) => void;
 	select: (id: string | null) => void;
+	openItemLink: (id: string) => void;
 	action: (pane: DetailPane, key: RowAction, item: ArrangeItem, event: MouseEvent) => void;
 	menu: (pane: DetailPane, item: ArrangeItem, event: MouseEvent) => void;
 	complete: (pane: DetailPane, item: ArrangeItem, rect: DOMRect) => void;
@@ -256,7 +258,7 @@ class DetailPane {
 		}, this.host.fitCaret, () => {
 			const current = this.host.item(this.itemId);
 			if (current) this.host.copy(this, current, true);
-		}, () => this.syncStyleTools('body'));
+		}, () => this.syncStyleTools('body'), this.host.openItemLink);
 	}
 
 	private resizeTitle(): void {
@@ -488,11 +490,12 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 	const syncChrome = () => document.body.classList.toggle(
 		'gvkit-arrange-active', Platform.isMobileApp && plugin.app.workspace.getActiveViewOfType(ArrangeView) !== null,
 	);
-	const open = async (director = false) => {
+	const open = async (director = false, itemId?: string) => {
 		const leaf = plugin.app.workspace.getLeavesOfType(ARRANGE_VIEW)[0] ?? plugin.app.workspace.getLeaf('tab');
 		await leaf.setViewState({ type: ARRANGE_VIEW, active: true });
 		await plugin.app.workspace.revealLeaf(leaf);
 		if (director && leaf.view instanceof ArrangeView) await leaf.view.openDirector();
+		if (itemId && leaf.view instanceof ArrangeView) leaf.view.openItemLink(itemId);
 		if (Platform.isMobileApp) syncChrome();
 	};
 	plugin.addCommand({ id: 'open-arrange', name: '打开自御安排', callback: () => { void open(); } });
@@ -504,8 +507,8 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 	} });
 	plugin.addRibbonIcon('bot', '办公室主任', () => { void open(true); });
 	plugin.addRibbonIcon('list-checks', '自御安排', () => { void open(); });
-	plugin.registerObsidianProtocolHandler('gvkit-arrange', () => {
-		plugin.app.workspace.onLayoutReady(() => { void open(); });
+	plugin.registerObsidianProtocolHandler('gvkit-arrange', params => {
+		plugin.app.workspace.onLayoutReady(() => { void open(false, params.item); });
 	});
 	// Only hide Obsidian's mobile navigation when the Arrange view is active.
 	if (Platform.isMobileApp) {
@@ -1882,8 +1885,14 @@ export class ArrangeView extends ItemView {
 		});
 	}
 	private widthGesture(divider: HTMLElement): void {
+		if (Platform.isMobileApp) return;
+		const apply = (ratio: number) => this.area.style.setProperty('--gvkit-arrange-detail-width', `${ratio * 100}%`);
+		try {
+			const ratio = this.app.loadLocalStorage(DETAIL_RATIO_KEY);
+			if (typeof ratio === 'number' && ratio > 0 && ratio < 1) apply(ratio);
+		} catch { /* Keep the default width when device storage is unavailable. */ }
 		divider.onpointerdown = event => {
-			if (Platform.isMobileApp || event.button !== 0 || this.detail.hidden) return;
+			if (event.button !== 0 || this.detail.hidden) return;
 			event.preventDefault();
 			this.cancelResize?.(); this.cancelReorder?.();
 			divider.setPointerCapture(event.pointerId);
@@ -1891,15 +1900,23 @@ export class ArrangeView extends ItemView {
 			let moved = false;
 			const move = (e: PointerEvent) => {
 				if (e.pointerId !== event.pointerId) return;
+				const bounds = this.area.getBoundingClientRect();
+				if (!bounds.width) return;
 				if (!moved) this.tips.start();
 				moved = true;
-				const bounds = this.area.getBoundingClientRect();
-				const minimum = Math.min(240, bounds.width * .3);
-				const width = Math.max(minimum, Math.min(bounds.width - minimum, bounds.right - e.clientX));
-				this.area.style.setProperty('--gvkit-arrange-detail-width', `${width / bounds.width * 100}%`);
+				apply((bounds.right - e.clientX) / bounds.width);
 				for (const pane of this.panes()) pane.updateSettings();
 			};
 			const end = () => {
+				// Capture the rendered width after CSS limits, never the off-screen pointer.
+				if (moved) {
+					const ratio = this.detail.getBoundingClientRect().width / this.area.getBoundingClientRect().width;
+					if (ratio > 0 && ratio < 1) {
+						apply(ratio);
+						try { this.app.saveLocalStorage(DETAIL_RATIO_KEY, ratio); }
+						catch { new Notice('分屏比例未保存，请重新拖动'); }
+					}
+				}
 				divider.removeEventListener('pointermove', move); divider.removeEventListener('pointerup', end);
 				divider.removeEventListener('pointercancel', end); divider.removeEventListener('lostpointercapture', end);
 				window.removeEventListener('blur', end);
@@ -2068,6 +2085,13 @@ export class ArrangeView extends ItemView {
 				: key === 'developmentCompleted' && item.developmentCompleted ? '取消AI已执行'
 				: key === 'developmentProject' && item.developmentProject ? '取消开发工程' : this.actionLabel(key, item, scoped);
 			const row = entry(title, actions[key].icon, () => this.action(key, item, event, source, pane));
+			if (pane && key === 'copy') entry('复制事项链接', 'link', async () => {
+				const title = removeGvkitStyleMarkup(pane.title.value).trim() || item.title;
+				try {
+					await navigator.clipboard.writeText(arrangeItemLink(item.occurrenceId ?? item.id, title));
+					new Notice('已复制事项链接');
+				} catch { new Notice('复制出错，请重试'); }
+			});
 			if (key === 'specialReminder') {
 				const button = row.querySelector<HTMLButtonElement>('.gvkit-arrange-menu-action')!;
 				button.setAttribute('aria-pressed', String(Boolean(item.specialReminderAt)));
@@ -2145,6 +2169,11 @@ export class ArrangeView extends ItemView {
 		picker.open();
 	}
 
+	openItemLink(id: string): void {
+		const target = this.store.items.find(item => item.id === id || item.occurrenceId === id);
+		if (!target) { new Notice('未找到该事项，请检查链接或同步后重试'); return; }
+		void this.select(target.id, true);
+	}
 	private async select(id: string | null, fromCurrentChildren = false): Promise<void> {
 		if (this.choosingParent || this.busy && this.multi.size > 0) return;
 		if(this.multi.size)this.setMulti([]);
@@ -2188,6 +2217,7 @@ export class ArrangeView extends ItemView {
 			children: id => this.directChildren(id),
 			row: (parent, item, source) => this.row(parent, item, source),
 			select: id => { void this.select(id); },
+			openItemLink: id => this.openItemLink(id),
 			delegate: (pane, item, event) => this.delegate(item, event, pane),
 			action: (pane, key, item, event) => this.action(key, item, event, 'main', pane),
 			menu: (pane, item, event) => this.itemMenu(item, event, pane),

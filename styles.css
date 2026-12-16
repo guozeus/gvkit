@@ -220,7 +220,7 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange-divider::before { content: ''; position: absolute; inset: 0 -4px; }
 .gvkit-arrange-divider:hover, .gvkit-arrange-divider.is-resizing { background: var(--interactive-accent); }
 .gvkit-arrange-area:has(> .gvkit-arrange-detail[hidden]) > .gvkit-arrange-divider, .gvkit-arrange-mobile .gvkit-arrange-divider { display: none; }
-.gvkit-arrange-detail { display: flex; flex-direction: column; flex: 0 0 var(--gvkit-arrange-detail-width, 46%); min-width: 0; overflow: hidden; background: var(--background-primary); }
+.gvkit-arrange-detail { --gvkit-arrange-pane-min: min(240px, 30%); display: flex; flex-direction: column; flex: 0 0 clamp(var(--gvkit-arrange-pane-min), var(--gvkit-arrange-detail-width, 46%), calc(100% - var(--gvkit-arrange-pane-min) - 1px)); min-width: 0; overflow: hidden; background: var(--background-primary); }
 .gvkit-arrange-detail[hidden] { display: none; }
 .gvkit-arrange-detail-pane { position: relative; display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; }
 .gvkit-arrange:not(.gvkit-arrange-mobile) .gvkit-arrange-detail-pane.is-parent-pane { flex: 0 0 var(--gvkit-arrange-parent-height, 38%); }
@@ -281,6 +281,7 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange .gvkit-arrange-inline-body[hidden], .gvkit-arrange-body[hidden], .gvkit-arrange-edit-error[hidden] { display: none; }
 /* CodeMirror's base theme uses display:flex !important on its editor root. */
 .gvkit-arrange .gvkit-arrange-inline-body[hidden] { display: none !important; }
+.gvkit-arrange-body a.gvkit-arrange-item-link { color: var(--link-color); text-decoration: underline; cursor: pointer; }
 .gvkit-arrange-body-placeholder { color: var(--text-faint); }
 .gvkit-arrange .gvkit-arrange-body-copy { display: flex; width: 1em; min-width: 1em; height: 1em; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: var(--text-muted); font-size: var(--gvkit-arrange-body-font, 16px); line-height: 1; cursor: pointer; }
 .gvkit-arrange .gvkit-arrange-body-copy svg { width: 1em; height: 1em; }

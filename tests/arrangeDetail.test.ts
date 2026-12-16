@@ -47,7 +47,9 @@ export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';
 test('inline edits persist to Markdown, switch safely, and retain drafts on invalid or failed saves', () => exerciseView(false));
 test('director delegation and scoped navigation in an isolated Vault', () => exerciseView(true));
 
-async function exerciseView(director: boolean) {
+test('item links navigate by identity and desktop width survives reopening', () => exerciseView(false, true));
+
+async function exerciseView(director: boolean, itemLinks = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -115,7 +117,14 @@ async function exerciseView(director: boolean) {
 				events.set(name, () => { for (const fn of group) fn(); }); return { off: () => group.delete(callback) };
 			} } };
 		const store = new ArrangeStore(app);
-		if (director) { await store.load(); await store.initialize(); }
+		if (director || itemLinks) { await store.load(); await store.initialize(); }
+		if (itemLinks) {
+			tabletPlatform.isMobileApp = false;
+			Object.assign(app, {
+				loadLocalStorage: (key: string) => JSON.parse(window.localStorage.getItem(key) ?? 'null'),
+				saveLocalStorage: (key: string, value: number) => window.localStorage.setItem(key, JSON.stringify(value)),
+			});
+		}
 		assert.equal(store.state.rootItemStyle, 'background');
 		await store.configure({ rootItemStyle: 'text' });
 		const rootStyleReload = new ArrangeStore(app); await rootStyleReload.load();
@@ -138,6 +147,49 @@ async function exerciseView(director: boolean) {
 		Object.defineProperty(host.querySelector('.view-header-title-container'), 'clientWidth', { value: 600, configurable: true });
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+		if (itemLinks) {
+			const title = '示例 [一] **甲**';
+			await store.create(title, null);
+			const target = await store.create(title, null);
+			await view.reload(); await view.select(target);
+			const copyLink = async () => {
+				view.currentPane.root.querySelector('[aria-label="事项更多"]').click();
+				const buttons = window.document.querySelectorAll<HTMLButtonElement>('.gvkit-arrange-menu-action');
+				[...buttons].find(button => button.textContent === '复制事项链接')!.click();
+				await Promise.resolve();
+			};
+			copyFails = true; await copyLink();
+			assert.equal(window.notices.at(-1), '复制出错，请重试');
+			copyFails = false; await copyLink();
+			assert.equal(window.notices.at(-1), '已复制事项链接');
+			await view.select(second);
+			const note = '保留 [[原链接]] ' + copied.at(-1);
+			view.currentPane.body.value = note;
+			const anchor = view.currentPane.body.dom.querySelector('.gvkit-arrange-item-link');
+			assert.equal(anchor.textContent, title);
+			anchor.click();
+			for (let n = 0; n < 100 && view.selected !== target; n++) await new Promise(resolve => setTimeout(resolve, 5));
+			assert.equal(view.currentPane.itemId, target);
+			assert.equal(store.items.find((item: any) => item.id === second).body, note);
+
+			const divider = view.area.querySelector('.gvkit-arrange-divider');
+			divider.setPointerCapture = () => {};
+			divider.hasPointerCapture = () => false;
+			view.area.getBoundingClientRect = () => ({ right: 1000, width: 1000 });
+			view.detail.getBoundingClientRect = () => ({ width: 240 });
+			for (const type of ['pointerdown', 'pointermove', 'pointerup'])
+				divider.dispatchEvent(new window.PointerEvent(type, { pointerId: 1, button: 0, clientX: 999 }));
+			await view.onClose(); view.disposers.forEach((dispose: () => void) => dispose());
+			view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+			assert.equal(view.area.style.getPropertyValue('--gvkit-arrange-detail-width'), '24%');
+			await view.select(second);
+			assert.equal(view.currentPane.body.value, note);
+			view.currentPane.body.value = note.replace(target, 'missing');
+			view.currentPane.body.dom.querySelector('.gvkit-arrange-item-link').click();
+			assert.equal(view.selected, second);
+			assert.match(window.notices.at(-1), /未找到该事项/);
+			return;
+		}
 		if (director) {
 			const style = window.document.createElement('style');
 			style.textContent = await readFile('styles.css', 'utf8'); window.document.head.append(style);
