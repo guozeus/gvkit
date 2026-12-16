@@ -393,7 +393,7 @@ export class ArrangeStore {
 				rewardPoints: rewardValue(fields.reward_points),
 				specialReminderAt: typeof fields.special_reminder_at === 'string' && Number.isFinite(Date.parse(fields.special_reminder_at)) ? fields.special_reminder_at : null,
 				pinned: fields.pinned === true, developmentCompleted: fields.development_completed === true,
-				developmentProject: fields.development_project === true });
+				aiDelegated: fields.ai_delegated === true, developmentProject: fields.development_project === true });
 			} catch (error) {
 				items.splice(startItems); rewards.splice(startRewards); archivedCompletions.splice(startArchived);
 				this.isolatedItems.set(file.path, '事项属性待确认');
@@ -423,6 +423,16 @@ export class ArrangeStore {
 		this.rewards = rewards.filter(reward => !this.isolatedItems.has(reward.path) && !this.uncertainIds.has(reward.id))
 			.map(({path, ...reward}) => reward);
 		state.order = pendingOrder(items, state.order);
+		for (const item of items) {
+			const seen = new Set([item.id]);
+			let parent = item.parent;
+			while (parent && !seen.has(parent)) {
+				seen.add(parent);
+				const ancestor = byId.get(parent);
+				if (ancestor?.aiDelegated) { item.aiInherited = true; break; }
+				parent = ancestor?.parent ?? null;
+			}
+		}
 		this.items = items;
 		this.parentIds.clear();
 		for (const item of items) if (item.parent) this.parentIds.add(item.parent);
@@ -1146,6 +1156,19 @@ export class ArrangeStore {
 			if (!item || item.completedAt) return;
 			await this.patch(id, { development_completed: !item.developmentCompleted });
 			await this.load();
+		});
+	}
+	setDelegation(id: string, delegated: boolean): Promise<void> {
+		return this.serial('setDelegation', async () => {
+			try {
+				await this.app.vault.process(this.file(id), source => {
+					const { fields, body } = documentParts(source);
+					if (fields.gvid !== id || fields.gvkit_arrange !== true) throw Error();
+					return markdown({ ...fields, ai_delegated: delegated }, body);
+				});
+				await this.load();
+				if (this.items.find(item => item.id === id)?.aiDelegated !== delegated) throw Error();
+			} catch { throw Error('交办状态保存出错，请刷新后重试'); }
 		});
 	}
 	toggleDevelopmentProject(id: string): Promise<void> {

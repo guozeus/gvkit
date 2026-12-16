@@ -565,3 +565,4 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-recent-review .internal-embed[src^="日志/基础日记/"][src$="#回顾"] .mod-header + div > [data-heading="回顾"] {
 	display: none;
 }
+.gvkit-arrange .gvkit-delegation[aria-pressed="true"] { color: #2563eb; }

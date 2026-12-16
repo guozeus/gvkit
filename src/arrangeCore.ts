@@ -20,6 +20,8 @@ export interface ArrangeItem {
 	occurrenceId?: string;
 	developmentCompleted?: boolean;
 	developmentProject?: boolean;
+	aiDelegated?: boolean;
+	aiInherited?: boolean;
 }
 
 export const ARRANGE_ACTIONS = ['parent', 'date', 'top', 'pin', 'changeParent', 'copy', 'archive', 'developmentCompleted', 'developmentProject', 'specialReminder'] as const;

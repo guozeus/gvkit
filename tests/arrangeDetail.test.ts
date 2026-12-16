@@ -44,7 +44,10 @@ export const parseYaml=JSON.parse;
 export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';
 `;
 
-test('inline edits persist to Markdown, switch safely, and retain drafts on invalid or failed saves', async () => {
+test('inline edits persist to Markdown, switch safely, and retain drafts on invalid or failed saves', () => exerciseView(false));
+test('director delegation and scoped navigation in an isolated Vault', () => exerciseView(true));
+
+async function exerciseView(director: boolean) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -112,6 +115,7 @@ test('inline edits persist to Markdown, switch safely, and retain drafts on inva
 				events.set(name, () => { for (const fn of group) fn(); }); return { off: () => group.delete(callback) };
 			} } };
 		const store = new ArrangeStore(app);
+		if (director) { await store.load(); await store.initialize(); }
 		assert.equal(store.state.rootItemStyle, 'background');
 		await store.configure({ rootItemStyle: 'text' });
 		const rootStyleReload = new ArrangeStore(app); await rootStyleReload.load();
@@ -134,6 +138,49 @@ test('inline edits persist to Markdown, switch safely, and retain drafts on inva
 		Object.defineProperty(host.querySelector('.view-header-title-container'), 'clientWidth', { value: 600, configurable: true });
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+		if (director) {
+			const style = window.document.createElement('style');
+			style.textContent = await readFile('styles.css', 'utf8'); window.document.head.append(style);
+			const grand = await store.create('工程内孙项', first);
+			await store.toggleDevelopmentProject(parent);
+			await store.toggleDevelopmentCompleted(grand);
+			await store.edit(grand, '工程内孙项', '本人原文\n---\n保留', first);
+			const button = () => view.detail.querySelector('.gvkit-arrange-detail-actions .gvkit-delegation');
+			const click = async () => {
+				button().click();
+				for (let n = 0; n < 100; n++) {
+					await new Promise(resolve => setTimeout(resolve, 5));
+					if (!view.busy) break;
+				}
+			};
+			await view.select(grand);
+			assert.equal(button().getAttribute('aria-pressed'), 'false');
+			fail = true; await click(); fail = false;
+			assert.equal(button().getAttribute('aria-pressed'), 'false');
+			assert.match(window.notices.at(-1), /保存出错/);
+			await click();
+			assert.equal(window.getComputedStyle(button()).color, '#2563eb');
+			const reopened = new ArrangeStore(app); await reopened.load();
+			const saved = reopened.items.find((item: any) => item.id === grand);
+			assert.equal(saved.aiDelegated, true); assert.equal(saved.developmentCompleted, true);
+			assert.equal(saved.developmentProject, false); assert.equal(saved.completedAt, null);
+			assert.equal(saved.body, '本人原文\n---\n保留');
+			const ids = () => view.mainListItems().map((item: any) => item.id);
+			await view.select(null); view.toggleSearch(); view.searchInput.value = '第二项';
+			view.hierarchyFilter = 'roots'; view.list.scrollTop = 73;
+			await view.openDirector(); assert.deepEqual(ids(), [grand]);
+			assert.ok(view.list.querySelector('[data-id="' + grand + '"] .gvkit-delegation'));
+			assert.match(view.list.textContent, /自动跟进尚未接通/);
+			await store.setDelegation(parent, true);
+			const added = await store.create('新增下级', grand);
+			assert.deepEqual(new Set(ids()), new Set([parent, first, grand, added]));
+			await store.setDelegation(parent, false);
+			assert.deepEqual(new Set(ids()), new Set([grand, added]));
+			await view.closeDirector();
+			assert.equal(view.searchInput.value, '第二项'); assert.equal(view.hierarchyFilter, 'roots');
+			assert.equal(view.list.scrollTop, 73); assert.deepEqual(ids(), [second]);
+			return;
+		}
 		// Desktop breathe settings share the original Markdown Store and View CSS variables.
 		assert.deepEqual([store.state.selectedBreathePeriod, store.state.selectedBreatheLight, store.state.selectedBreatheDark], [2.8, 8, 55]);
 		assert.equal(root.style.getPropertyValue('--gvkit-arrange-selected-period'), '2.8s');
@@ -1705,4 +1752,4 @@ test('inline edits persist to Markdown, switch safely, and retain drafts on inva
 		for (const [key, descriptor] of globals) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
 		await rm(dir, { recursive: true, force: true });
 	}
-});
+}
