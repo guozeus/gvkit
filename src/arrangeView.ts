@@ -3,7 +3,7 @@ import { repeatLabel, type RepeatRule } from './arrangeRepeat';
 import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from './arrangeDatePicker';
 import { ArrangeRewardsView } from './arrangeRewardsView';
 import { REWARD_VALUES, rewardValue } from './arrangeRewards';
-import { ItemView, MarkdownRenderer, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type App, type Component, type SliderComponent } from 'obsidian';
+import { ItemView, MarkdownRenderer, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type App, type Component, type Events, type SliderComponent } from 'obsidian';
 import type { SheetTarget } from './dingtalkSheet';
 import type { ItemDocumentTarget } from './itemDocument';
 import { isItemDocumentEligible } from './itemDocumentCore';
@@ -530,6 +530,7 @@ export class ArrangeView extends ItemView {
 	private feedback = new ArrangeFeedback();
 	private rewardsView?: ArrangeRewardsView;
 	private selected: string | null = null;
+	private syncDetailHistory?: (index?: number) => void;
 	private multi = new Set<string>();
 	private multiPreview = false;
 	private multiDate = false;
@@ -735,6 +736,7 @@ export class ArrangeView extends ItemView {
 		// Use only this leaf's title slot. Unknown/hidden host layouts keep the thin local bar.
 		const titleSlot = this.containerEl?.querySelector<HTMLElement>('.view-header-title-container');
 		const hostHeader = titleSlot?.closest<HTMLElement>('.view-header');
+		if (hostHeader && !Platform.isMobileApp) this.bindDetailHistory(hostHeader);
 		if (titleSlot && hostHeader) {
 			const syncHeader = () => {
 				const active = !this.closed && this.app.workspace.getActiveViewOfType(ArrangeView) === this;
@@ -2174,13 +2176,53 @@ export class ArrangeView extends ItemView {
 		if (!target) { new Notice('未找到该事项，请检查链接或同步后重试'); return; }
 		void this.select(target.id, true);
 	}
-	private async select(id: string | null, fromCurrentChildren = false): Promise<void> {
+	private bindDetailHistory(header: HTMLElement): void {
+		const nav = header.querySelector('.view-header-nav-buttons');
+		const back = nav?.querySelector('.lucide-arrow-left')?.closest('button');
+		const forward = nav?.querySelector('.lucide-arrow-right')?.closest('button');
+		if (!back || !forward) return;
+
+		// Keep only this view's opened details, independent of Obsidian's file history.
+		const ids: string[] = [];
+		let cursor = -1;
+		const target = (step: number) => {
+			if (this.choosingParent) return -1;
+			for (let i = cursor + step; i >= 0 && i < ids.length; i += step) {
+				if (ids[i] !== this.selected && this.store.items.some(item => item.id === ids[i])) return i;
+			}
+			return -1;
+		};
+		const update = () => {
+			back.ariaDisabled = String(target(-1) < 0);
+			forward.ariaDisabled = String(target(1) < 0);
+		};
+		this.syncDetailHistory = index => {
+			const id = this.currentPane?.itemId;
+			if (id && index !== undefined) cursor = index;
+			else if (id && id !== ids[cursor]) {
+				ids.length = cursor + 1;
+				cursor = ids.push(id) - 1;
+			}
+			update();
+		};
+		for (const [button, step] of [[back, -1], [forward, 1]] as const) {
+			this.registerDomEvent(button, 'click', event => {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				const index = target(step), id = ids[index];
+				if (id) void this.select(id, true, index);
+			}, true);
+		}
+		this.registerEvent((this.leaf as Events).on('history-change', update));
+		update();
+	}
+	private async select(id: string | null, fromCurrentChildren = false, historyIndex?: number): Promise<void> {
 		if (this.choosingParent || this.busy && this.multi.size > 0) return;
 		if(this.multi.size)this.setMulti([]);
 		const targetParent = this.expectedParentId(id);
 		if (!(await this.preflightPaneTransition(id, targetParent))) return;
 		this.selected = id;
-		this.paintLists(); await this.refreshPanes(false);
+		this.paintLists(); await this.refreshPanes(false, historyIndex);
 		if (fromCurrentChildren && !Platform.isMobileApp && id) this.reveal(id, this.list);
 	}
 	private async toggleComplete(id: string, rect?: DOMRect, pane?: DetailPane): Promise<void> {
@@ -2260,7 +2302,7 @@ export class ArrangeView extends ItemView {
 		for (const pane of leaving) if (!(await pane.save())) return false;
 		return true;
 	}
-	private async refreshPanes(preflight: boolean): Promise<boolean> {
+	private async refreshPanes(preflight: boolean, historyIndex?: number): Promise<boolean> {
 		const opened: DetailPane[] = [];
 		const current = this.selected ? this.store.items.find(item => item.id === this.selected) : undefined;
 		const currentId = current?.id ?? null;
@@ -2291,6 +2333,7 @@ export class ArrangeView extends ItemView {
 		this.detail.toggleClass('is-full', this.full);
 		this.applyDetailPaneRatio();
 		if (!this.detail.hidden) for (const pane of opened) pane.revealLatestChild();
+		this.syncDetailHistory?.(historyIndex);
 		return true;
 	}
 	private async setPaneReward(pane: DetailPane, item: ArrangeItem, points: number): Promise<void> {
@@ -2385,6 +2428,7 @@ export class ArrangeView extends ItemView {
 		if (id !== null && !item) return;
 		this.choosingParent = { id, targets, scroll: this.list.scrollTop, paneScrolls: this.captureAllPanes(),
 			searchOpen: this.searchOpen, query: this.searchInput.value, searchScroll: this.searchScroll };
+		this.syncDetailHistory?.();
 		this.cancelReorder?.();
 		this.searchOpen = false; this.searchInput.value = ''; this.syncSearch();
 		this.parentError.textContent = ''; this.parentError.hidden = true; this.parentBar.hidden = false;
