@@ -22,6 +22,7 @@ export interface ArrangeItem {
 	developmentProject?: boolean;
 	aiDelegated?: boolean;
 	aiInherited?: boolean;
+	aiExcluded?: boolean;
 	aiPaused?: boolean;
 	pausedBy?: string;
 }

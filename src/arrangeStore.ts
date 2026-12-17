@@ -393,7 +393,7 @@ export class ArrangeStore {
 				rewardPoints: rewardValue(fields.reward_points),
 				specialReminderAt: typeof fields.special_reminder_at === 'string' && Number.isFinite(Date.parse(fields.special_reminder_at)) ? fields.special_reminder_at : null,
 				pinned: fields.pinned === true, developmentCompleted: fields.development_completed === true,
-				aiPaused: fields.ai_paused === true, aiDelegated: fields.ai_delegated === true, developmentProject: fields.development_project === true });
+				aiExcluded: fields.ai_excluded === true, aiPaused: fields.ai_paused === true, aiDelegated: fields.ai_delegated === true, developmentProject: fields.development_project === true });
 			} catch (error) {
 				items.splice(startItems); rewards.splice(startRewards); archivedCompletions.splice(startArchived);
 				this.isolatedItems.set(file.path, '事项属性待确认');
@@ -427,9 +427,11 @@ export class ArrangeStore {
 			const seen = new Set([item.id]);
 			let parent = item.parent;
 			let paused: string | undefined;
+			if (item.aiExcluded && !item.aiDelegated) continue;
 			while (parent && !seen.has(parent)) {
 				seen.add(parent);
 				const ancestor = byId.get(parent);
+				if (ancestor?.aiExcluded && !ancestor.aiDelegated) break;
 				if (ancestor?.aiPaused) paused = ancestor.id;
 				if (ancestor?.aiDelegated) {
 					item.aiInherited = true;
@@ -1174,7 +1176,11 @@ export class ArrangeStore {
 				await this.app.vault.process(this.file(id), source => {
 					const { fields, body } = documentParts(source);
 					if (fields.gvid !== id || fields.gvkit_arrange !== true) throw Error();
-					if (delegated !== null) fields.ai_delegated = delegated;
+					if (delegated !== null) {
+						fields.ai_delegated = delegated;
+						if (!delegated && this.items.find(i => i.id === id)?.aiInherited) fields.ai_excluded = true;
+						else delete fields.ai_excluded;
+					}
 					if (delegated === null || !delegated || fields.ai_paused === true) fields.ai_paused = paused;
 					return markdown(fields, body);
 				});

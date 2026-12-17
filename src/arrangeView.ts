@@ -1,3 +1,4 @@
+import { STATUS_PATH, checkLabel, readOverview, stages, stageOf, type Overview } from './directorStatus';
 import { V2_ROOT } from './arrangeV2';
 import { repeatLabel, type RepeatRule } from './arrangeRepeat';
 import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from './arrangeDatePicker';
@@ -48,7 +49,7 @@ function delegationButton(parent: HTMLElement, item: ArrangeItem, click: (event:
 	const button = iconButton(parent, label, paused ? 'circle-pause' : 'bot', click);
 	button.addClass('gvkit-delegation');
 	button.setAttribute('aria-pressed', String(Boolean(item.aiDelegated || item.aiInherited)));
-	button.title = label;
+	button.title = item.aiDelegated || item.aiInherited ? label + ' · 点击取消交办' : label;
 }
 
 function paintStyledTitle(label: HTMLElement, item: Pick<ArrangeItem, 'title' | 'titleMarkup'>, query = ''): void {
@@ -520,6 +521,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 		.map(leaf => leaf.view).filter((view): view is ArrangeView => view instanceof ArrangeView);
 	return {
 		store,
+		openDirector: () => open(true),
 		captureForUpdate: () => views().forEach(view => view.captureForUpdate()),
 		cancelUpdate: () => views().forEach(view => view.cancelUpdate()),
 	};
@@ -548,6 +550,18 @@ export class ArrangeView extends ItemView {
 	private searchOpen = false;
 	private hierarchyFilter: 'all' | 'roots' | 'leaves' = 'all';
 	private delegatedOnly = false;
+	private directorHome = false;
+	private snapshot: Overview | null | undefined = null;
+	private snapshotRequest = 0;
+	private async refreshDirector(): Promise<void> {
+		const token = ++this.snapshotRequest;
+		let data: Overview | null | undefined;
+		try { data = await readOverview(this.app); }
+		catch (error) { console.warn('读取主任状态出错', error); }
+		if (token !== this.snapshotRequest || !this.directorHome || this.closed) return;
+		this.snapshot = data;
+		this.paintLists();
+	}
 	private projectsOnly = false;
 	private previousScope?: {
 		filter: 'all' | 'today' | 'overdue'; hierarchyFilter: 'all' | 'roots' | 'leaves';
@@ -862,6 +876,7 @@ export class ArrangeView extends ItemView {
 		};
 		for (const name of ['create', 'modify', 'delete', 'rename'] as const) {
 			this.registerEvent(this.app.vault.on(name as 'modify', file => {
+				if (file.path === STATUS_PATH && this.directorHome) void this.refreshDirector();
 				if (file.path.startsWith(V2_ROOT + '/')) this.store.v2.invalidate(file.path);
 				if (file.path.startsWith('安排/') || file.path === ARRANGE_STATE_PATH || file.path.startsWith(V2_ROOT + '/')) refresh();
 			}));
@@ -1027,7 +1042,7 @@ export class ArrangeView extends ItemView {
 		this.datePicker?.modal.restoreFromUpdate(snapshot.state);
 	}
 	private rememberForUpdate(dateUpdate: {kind: 'composer' | 'item' | 'batch'; id?: string; state: DatePickerUpdate} | null): void {
-		const { filter, hierarchyFilter, delegatedOnly, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates } = this;
+		const { filter, hierarchyFilter, delegatedOnly, directorHome, snapshot, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates } = this;
 		const scrolls = new Map(this.scrolls);
 		const query = this.searchInput.value, scroll = this.list.scrollTop;
 		const { height, maxHeight } = this.detail.style;
@@ -1040,7 +1055,7 @@ export class ArrangeView extends ItemView {
 		const choosingParent = this.choosingParent ? {...this.choosingParent} : null;
 		const parentError = this.parentError.textContent, parentErrorHidden = this.parentError.hidden;
 		(this.leaf as ReloadLeaf).gvkitResumeArrange = async view => {
-			Object.assign(view, { filter, hierarchyFilter, delegatedOnly, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates, scrolls });
+			Object.assign(view, { filter, hierarchyFilter, delegatedOnly, directorHome, snapshot, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates, scrolls });
 			view.searchInput.value = query;
 			view.syncSearch();
 			view.paintLists();
@@ -1446,9 +1461,11 @@ export class ArrangeView extends ItemView {
 		const scroll = this.list.scrollTop;
 		this.list.empty();
 		const scoped = this.delegatedOnly || this.projectsOnly;
+		const overview = this.delegatedOnly && this.directorHome && !this.choosingParent;
 		const goal = scoped ? undefined : this.dailyGoalItem();
 		if (!this.choosingParent && scoped) {
 			const bar = this.list.createDiv('gvkit-arrange-scope');
+			if (overview) bar.createEl('strong', { text: '办公室主任' });
 			bar.createSpan({ text: [this.delegatedOnly && '已交办 AI', this.projectsOnly && '开发工程'].filter(Boolean).join(' · ') });
 			iconButton(bar, '退出筛选', 'x', () => {
 				if (this.delegatedOnly) void this.closeDirector();
@@ -1476,8 +1493,23 @@ export class ArrangeView extends ItemView {
 			iconButton(bar, '返回全部事项', 'x', () => this.setFilter('all'));
 		}
 		const items = this.mainListItems(goal);
-		for (const item of items) this.row(this.list, item, 'main');
-		if (!items.length) this.list.createDiv({ cls: 'gvkit-arrange-empty', text: scoped || this.searchOpen || this.choosingParent ? '没有符合条件的事项' : this.filter === 'all' ? '想到什么，就从下面记下来。' : '这里已经清空。' });
+		if (overview) {
+			this.list.createDiv({ cls: 'gvkit-director-health', text: checkLabel(this.snapshot), attr: { role: 'status' } });
+			for (const key of Object.keys(stages) as (keyof typeof stages)[]) {
+				const group = items.filter(i => stageOf(i, this.snapshot) === key);
+				if (!group.length) continue;
+				const heading = this.list.createDiv({ cls: 'gvkit-director-group' });
+				heading.dataset.stage = key;
+				heading.createSpan({ text: stages[key] });
+				heading.createSpan({ text: String(group.length) });
+				for (const item of group) this.row(this.list, item, 'main');
+			}
+			if (!items.length) this.list.createDiv({ cls: 'gvkit-arrange-empty', text:
+				this.snapshot?.errors || this.snapshot === undefined || this.store.configIssue ? '暂时无法确认全部交办状态' :
+				this.projectsOnly || this.searchOpen || this.filter !== 'all' || this.hierarchyFilter !== 'all' ? '没有符合条件的事项' :
+				'暂无交办事项。点事项旁的机器人即可交办。' });
+		} else for (const item of items) this.row(this.list, item, 'main');
+		if (!overview && !items.length) this.list.createDiv({ cls: 'gvkit-arrange-empty', text: scoped || this.searchOpen || this.choosingParent ? '没有符合条件的事项' : this.filter === 'all' ? '想到什么，就从下面记下来。' : '这里已经清空。' });
 		this.list.scrollTop = scroll;
 		for (const pane of this.panes()) {
 			const item = this.store.items.find(candidate => candidate.id === pane.itemId);
@@ -1552,7 +1584,10 @@ export class ArrangeView extends ItemView {
 		paintStyledTitle(label, item, query);
 	}
 	async openDirector(shortcut = true): Promise<void> {
-		if (this.choosingParent || this.busy || this.store.canInitialize) return;
+		if (this.choosingParent || this.busy || this.store.canInitialize) {
+			new Notice(this.choosingParent ? '请先完成上级选择' : this.busy ? '正在保存，请稍后再试' : '请先完成自御初始化');
+			return;
+		}
 		const { filter, hierarchyFilter, projectsOnly, searchOpen, selected } = this;
 		const previous = { filter, hierarchyFilter, projectsOnly, searchOpen, selected,
 			query: this.searchInput.value, scroll: this.list.scrollTop };
@@ -1560,11 +1595,13 @@ export class ArrangeView extends ItemView {
 		this.clearMultiForScope();
 		this.previousScope ??= previous;
 		this.delegatedOnly = true;
+		this.directorHome = shortcut;
 		if (shortcut) {
 			this.filter = this.hierarchyFilter = 'all';
 			this.projectsOnly = this.searchOpen = false;
 			this.searchInput.value = '';
 			this.syncSearch();
+			void this.refreshDirector();
 		}
 		this.paintLists(); this.list.scrollTop = 0;
 	}
@@ -1574,7 +1611,7 @@ export class ArrangeView extends ItemView {
 		if (this.selected) { await this.select(null); if (this.selected) return; }
 		this.clearMultiForScope();
 		this.previousScope = undefined;
-		this.delegatedOnly = false;
+		this.delegatedOnly = this.directorHome = false;
 		const { query, scroll, selected, ...scope } = previous;
 		Object.assign(this, scope); this.searchInput.value = query;
 		this.syncSearch(); this.paintLists();
@@ -2020,23 +2057,9 @@ export class ArrangeView extends ItemView {
 		else if (key === 'copy') void this.copyItem(item, false, pane);
 		else if (key === 'archive') void this.archiveItem(item);
 	}
-	private delegate(item: ArrangeItem, event: MouseEvent, pane = this.paneForItem(item.id)): void {
-		const save = () => void this.runWithPaneSave(pane, () => this.store.setDelegation(item.id, !item.aiDelegated))
-			.then(ok => { if (ok && item.aiInherited) new Notice(item.aiDelegated ? '仍随上级交办' : '本项已单独交办'); });
-		if (!item.aiDelegated && !item.aiInherited) { save(); return; }
-		const menu = new Menu();
-		if (item.pausedBy) {
-			menu.addItem(entry => entry.setTitle('随上级暂停 · 查看上级').onClick(() => { void this.select(item.pausedBy!); }));
-		} else {
-			menu.addItem(entry => entry.setTitle(item.aiPaused ? '继续跟进' : '暂停跟进').onClick(() => {
-				void this.runWithPaneSave(pane, () => this.store.setDelegation(item.id, null, !item.aiPaused))
-					.then(ok => { if (ok) new Notice(item.aiPaused ? '已继续跟进' : '已暂停后续跟进'); });
-			}));
-		}
-		menu.addItem(entry => entry.setTitle(item.aiDelegated
-			? item.aiInherited ? '取消单独交办，仍随上级' : '取消交办'
-			: '随上级交办 · 单独交办本项').onClick(save));
-		menu.showAtMouseEvent(event);
+	private delegate(item: ArrangeItem, _event: MouseEvent, pane = this.paneForItem(item.id)): void {
+		const enable = !(item.aiDelegated || item.aiInherited);
+		void this.runWithPaneSave(pane, () => this.store.setDelegation(item.id, enable));
 	}
 	private async runWithPaneSave(pane: DetailPane | null | undefined, action: () => Promise<unknown>): Promise<boolean> {
 		if (pane && !(await pane.save())) return false;

@@ -97,7 +97,7 @@ async function exerciseView(director: boolean, itemLinks = false) {
 			on: (name: string, callback: (file: any) => void) => {
 				vaultEvents.set(name, [...vaultEvents.get(name) ?? [], callback]); return {};
 			}, getMarkdownFiles: () => [...files.values()].filter(f => f instanceof TFile),
-			getAbstractFileByPath: (path: string) => files.get(path), read: (file: any) => readFile(disk(file.path), 'utf8'),
+			getFileByPath: (path: string) => files.get(path), getAbstractFileByPath: (path: string) => files.get(path), read: (file: any) => readFile(disk(file.path), 'utf8'),
 			createFolder: async (path: string) => { files.set(path, new TFolder()); },
 			create: async (path: string, source: string) => { await writeFile(disk(path), source); const f = new TFile(path); files.set(path, f); return f; },
 			process: async (file: any, change: (source: string) => string) => {
@@ -200,6 +200,7 @@ async function exerciseView(director: boolean, itemLinks = false) {
 			const button = () => view.detail.querySelector('.gvkit-arrange-detail-actions .gvkit-delegation');
 			const click = async () => {
 				button().click();
+				await view.currentPane?.saving;
 				for (let n = 0; n < 100; n++) {
 					await new Promise(resolve => setTimeout(resolve, 5));
 					if (!view.busy) break;
@@ -220,20 +221,40 @@ async function exerciseView(director: boolean, itemLinks = false) {
 			const ids = () => view.mainListItems().map((item: any) => item.id);
 			await view.select(null); view.toggleSearch(); view.searchInput.value = '第二项';
 			view.hierarchyFilter = 'roots'; view.list.scrollTop = 73;
-			await view.openDirector(); assert.deepEqual(ids(), [grand]);
+			await vault.create('settings/gvkit/director-status.md', '<!-- gvkit-director-status -->\n' + JSON.stringify({
+				checked: Math.floor(Date.now()/1000), errors: 0, states: { [grand]: 'review', [first]: 'owner' }
+			}));
+			await view.openDirector(); await view.refreshDirector(); assert.deepEqual(ids(), [grand]);
+			const statusFile = vault.getFileByPath('settings/gvkit/director-status.md');
+			const statusBefore = await vault.read(statusFile);
+			await vault.process(statusFile, raw => raw.replace(/"errors":0/, '"errors":1'));
+			await view.refreshDirector();
+			assert.match(view.list.textContent, /检查出错/);
+			await vault.process(statusFile, () => statusBefore);
+			await view.refreshDirector();
+			assert.match(view.list.textContent, /办公室主任.*运行正常.*等待我验收/);
 			assert.ok(view.list.querySelector('[data-id="' + grand + '"] .gvkit-delegation'));
 			assert.match(view.list.textContent, /已交办 AI/);
 			await view.select(grand);
-			const choose = async (label: string) => {
-				button().click();
-				window.menus.at(-1).entries.find((e: any) => e.title === label).click();
-				await new Promise(resolve => setTimeout(resolve, 5));
-				while (view.busy) await new Promise(resolve => setTimeout(resolve, 5));
-			};
-			await choose('暂停跟进');
+			view.currentPane.title.value = '取消交办时保留已写标题';
+			const menuCount = window.menus?.length ?? 0;
+			await click();
+			assert.equal(button().getAttribute('aria-pressed'), 'false');
+			assert.deepEqual(ids(), []);
+			await reopened.load();
+			assert.equal(reopened.items.find((i: any) => i.id === grand).aiDelegated, false);
+			assert.equal(reopened.items.find((i: any) => i.id === grand).title, '取消交办时保留已写标题');
+			assert.equal(reopened.items.find((i: any) => i.id === grand).body, saved.body);
+			assert.equal(reopened.items.find((i: any) => i.id === grand).developmentCompleted, true);
+			await click();
+			assert.equal(button().getAttribute('aria-pressed'), 'true');
+			assert.equal(window.menus?.length ?? 0, menuCount);
+			// Previously paused items remain paused until the owner explicitly toggles off.
+			await store.setDelegation(grand, null, true);
+			await view.reload();
 			assert.equal(button().dataset.icon, 'circle-pause');
 			assert.deepEqual(ids(), [grand]);
-			await choose('继续跟进');
+			await click(); await click();
 			assert.equal(button().dataset.icon, 'bot');
 			const file = vault.getAbstractFileByPath(saved.path);
 			await vault.process(file, raw => raw + '\n\n---\n\n【AI 回复】已保存');
@@ -253,6 +274,20 @@ async function exerciseView(director: boolean, itemLinks = false) {
 			await store.setDelegation(parent, false);
 			assert.equal(store.items.find(item => item.id === grand)?.pausedBy, undefined);
 			assert.deepEqual(new Set(ids()), new Set([grand, added]));
+			await store.setDelegation(first, null, false);
+			await store.setDelegation(parent, true);
+			await view.reload();
+			await view.select(first);
+			assert.equal(button().getAttribute('aria-pressed'), 'true');
+			assert.match(view.list.textContent, /需要我处理.*等待我验收/);
+			await click();
+			assert.equal(button().getAttribute('aria-pressed'), 'false');
+			assert.deepEqual(new Set(ids()), new Set([parent, grand, added]));
+			await view.reload();
+			assert.deepEqual(new Set(ids()), new Set([parent, grand, added]));
+			await click();
+			assert.equal(button().getAttribute('aria-pressed'), 'true');
+			await view.select(null);
 			await view.closeDirector();
 			assert.equal(view.searchInput.value, '第二项'); assert.equal(view.hierarchyFilter, 'roots');
 			assert.equal(view.list.scrollTop, 73); assert.deepEqual(ids(), [second]);

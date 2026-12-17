@@ -67,8 +67,14 @@ test('one header status follows any active view, refreshes on host and foregroun
   registerDomEvent: (el: any, type: string, fn: any) => { el.addEventListener(type, fn); disposers.push(() => el.removeEventListener(type, fn)); },
  };
  try {
-  registerSyncStatus(plugin); ready();
+  let opens = 0;
+  registerSyncStatus(plugin, async () => { opens++; }); ready();
   const button = doc.querySelector<HTMLButtonElement>('.gvkit-sync-status')!;
+  const director = doc.querySelector<HTMLButtonElement>('.gvkit-director-entry')!;
+  assert.equal(button.nextElementSibling, director);
+  assert.equal(director.nextElementSibling?.textContent, 'More');
+  director.click(); director.click(); await Promise.resolve();
+  assert.equal(opens, 1); assert.equal(clicks, 0);
   assert.equal(button.dataset.state, 'synced'); assert.match(button.textContent!, /已同步/);
   assert.equal(first.view.containerEl.contains(button), true); button.click(); assert.equal(clicks, 1);
   state = 'syncing'; host.emit('status-change'); assert.equal(button.dataset.state, 'syncing');
@@ -76,6 +82,9 @@ test('one header status follows any active view, refreshes on host and foregroun
   state = 'synced'; host.syncStatus = 'Connecting to server'; host.emit('status-change'); assert.equal(button.dataset.state, 'connecting');
   delete host.syncStatus; doc.dispatchEvent(new win.Event('visibilitychange')); assert.equal(button.dataset.state, 'synced');
   active = second; workspace.emit('active-leaf-change'); workspace.emit('layout-change');
+  assert.equal(second.view.containerEl.contains(director), true);
+  assert.equal(button.nextElementSibling, director);
+  assert.equal(doc.querySelectorAll('.gvkit-director-entry').length, 1);
   assert.equal(second.view.containerEl.contains(button), true); assert.equal(doc.querySelectorAll('.gvkit-sync-status').length, 1);
   Object.defineProperty(win.navigator, 'onLine', { configurable: true, value: false });
   win.dispatchEvent(new win.Event('offline')); assert.equal(button.dataset.state, 'disconnected');
@@ -88,6 +97,7 @@ test('one header status follows any active view, refreshes on host and foregroun
   manager.getEnabledPluginById = () => { throw Error('capability changed'); }; manager.emit('change'); assert.equal(button.dataset.state, 'unknown');
   for (const dispose of disposers.reverse()) dispose(); ready();
   assert.equal(doc.querySelector('.gvkit-sync-status'), null);
+  assert.equal(doc.querySelector('.gvkit-director-entry'), null);
   assert.equal(manager.count('change'), 0); assert.equal(host.count('status-change'), 0);
  } finally { await win.happyDOM.close(); }
 });

@@ -210,7 +210,7 @@ export default class GvkitPlugin extends Plugin {
 			load: async () => { await settings.load(); return settings.getArrangeDraft(); },
 			save: draft => settings.setArrangeDraft(draft),
 		});
-		registerSyncStatus(this);
+		registerSyncStatus(this, arrange.openDirector);
 		registerJournalReview(this);
 		sheets = new DingTalkSheets(this, arrange.store, settings);
 		itemDocuments = new ItemDocuments(this, arrange.store);

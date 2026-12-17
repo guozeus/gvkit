@@ -1,5 +1,7 @@
 import { Notice, setIcon, type App, type EventRef, type Plugin } from 'obsidian';
 
+import { readOverview, stale, STATUS_PATH } from './directorStatus';
+
 interface NativeEvents {
  on?(name: string, callback: () => void): EventRef;
  offref?(ref: EventRef): void;
@@ -50,7 +52,7 @@ export function syncState(sync: NativeSync | null | undefined, online = true): S
 }
 
 /** A single native header control follows the active document on every device. */
-export function registerSyncStatus(plugin: Plugin): void {
+export function registerSyncStatus(plugin: Plugin, openDirector?: () => Promise<void>): void {
  const app = plugin.app as SyncApp;
  const manager = app.internalPlugins;
  let sync: NativeSync | null | undefined;
@@ -59,6 +61,21 @@ export function registerSyncStatus(plugin: Plugin): void {
  let icon: HTMLElement | null = null;
  let label: HTMLElement | null = null;
  let disposed = false;
+ let director: HTMLButtonElement | null = null;
+ let revision = 0;
+ const badge = async () => {
+  if (!director || !app.vault) return;
+  const token = ++revision;
+  let count = 0;
+  try {
+   const data = await readOverview(app);
+   if (data && !stale(data)) count = Object.values(data.states).filter(s => s === 'owner').length;
+  } catch (error) { console.warn('读取主任角标出错', error); }
+  if (disposed || token !== revision) return;
+  director.classList.toggle('needs-owner', count > 0);
+  director.title = count ? '办公室主任 · ' + count + ' 项需要我处理' : '办公室主任';
+  director.setAttribute('aria-label', director.title);
+ };
  const detach = () => {
   if (statusRef) sync?.offref?.(statusRef);
   statusRef = null;
@@ -84,7 +101,7 @@ export function registerSyncStatus(plugin: Plugin): void {
   const view = app.workspace.getMostRecentLeaf()?.view;
   const parent = view?.containerEl.querySelector<HTMLElement>('.view-header .view-actions')
    ?? view?.containerEl.querySelector<HTMLElement>('.view-header');
-  if (!parent) { button?.remove(); return; }
+  if (!parent) { button?.remove(); director?.remove(); return; }
   const doc = parent.ownerDocument;
   if (!button) {
    button = doc.createElement('button');
@@ -94,6 +111,25 @@ export function registerSyncStatus(plugin: Plugin): void {
    button.onclick = open;
   }
   if (button.parentElement !== parent) parent.prepend(button);
+  if (openDirector) {
+   if (!director) {
+    const entry = director = doc.createElement('button');
+    entry.type = 'button';
+    entry.className = 'gvkit-director-entry clickable-icon';
+    entry.title = '办公室主任';
+    entry.setAttribute('aria-label', entry.title);
+    setIcon(entry, 'bot');
+    void badge();
+    entry.onclick = async () => {
+     if (entry.disabled) return;
+     entry.disabled = true;
+     try { await openDirector(); }
+     catch (error) { console.error('办公室主任打开出错', error); new Notice('办公室主任打开出错，请重试'); }
+     finally { entry.disabled = false; }
+    };
+   }
+   if (button.nextElementSibling !== director) button.after(director);
+  }
   const state = syncState(sync, doc.defaultView?.navigator.onLine !== false);
   const presentation = states[state];
   if (button.dataset.state !== state) {
@@ -119,7 +155,13 @@ export function registerSyncStatus(plugin: Plugin): void {
  plugin.registerEvent(app.workspace.on('active-leaf-change', refresh));
  plugin.registerEvent(app.workspace.on('layout-change', refresh));
  plugin.registerEvent(app.workspace.on('window-open', (_win, win) => listen(win.document)));
+ if (openDirector && app.vault) {
+  for (const event of ['create', 'modify', 'delete', 'rename']) {
+   plugin.registerEvent(app.vault.on(event as 'modify', file => { if (file.path === STATUS_PATH) void badge(); }));
+  }
+  plugin.registerDomEvent(window, 'focus', () => { void badge(); });
+ }
  listen(app.workspace.containerEl.ownerDocument);
- plugin.register(() => { disposed = true; detach(); button?.remove(); });
+ plugin.register(() => { disposed = true; detach(); button?.remove(); director?.remove(); });
  app.workspace.onLayoutReady(refresh);
 }
