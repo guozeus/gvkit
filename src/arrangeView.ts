@@ -1850,33 +1850,50 @@ export class ArrangeView extends ItemView {
 				}
 				event.preventDefault();
 				if (preview) preview.style.transform = `translate3d(${clientX - x}px, ${clientY - y}px, 0)`;
+				updateDrop(clientX, clientY);
+			};
+			const updateDrop = (clientX: number, clientY: number) => {
 				target?.removeClass('is-drop-target');
 				const container = row.parentElement!;
-				const first = container.querySelector<HTMLElement>(dropRows);
 				const scroller = row.closest<HTMLElement>('.gvkit-arrange-detail-scroll') ?? this.list;
 				const bounds = scroller.getBoundingClientRect();
-				// Above the list remains a real top destination, even outside the pane.
-				topDrop = Boolean(first && clientY <= Math.max(bounds.top, first === row ? container.getBoundingClientRect().top : first.getBoundingClientRect().top));
-				if (topDrop) {
-					target = container.querySelector<HTMLElement>(dropRows + ':not(.is-pinned):not(.is-dragging)');
-					after = false;
+				const point = doc.elementFromPoint(clientX, clientY);
+				const list = point?.closest('.gvkit-arrange-list, .gvkit-arrange-children');
+				if ((list && list !== container) || (bounds.width && (clientX < bounds.left || clientX > bounds.right))) {
+					target = null;
+					topDrop = false;
+					return;
+				}
+				// Short lists end at the last row; long lists end at the visible scroll edge.
+				const first = container.querySelector<HTMLElement>(dropRows);
+				const last = container.lastElementChild!.getBoundingClientRect();
+				topDrop = Boolean(first && clientY <= Math.max(bounds.top, first.getBoundingClientRect().top));
+				const bottomDrop = bounds.bottom > bounds.top && clientY >= Math.min(bounds.bottom, last.bottom);
+				if (topDrop || bottomDrop) {
+					const free = container.querySelectorAll<HTMLElement>(dropRows + ':not(.is-pinned):not(.is-dragging)');
+					after = !topDrop;
+					target = free[after ? free.length - 1 : 0] ?? null;
 				} else {
-					const hit = doc.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('.gvkit-arrange-row');
+					const hit = point?.closest<HTMLElement>('.gvkit-arrange-row');
 					target = hit && hit !== row && hit.parentElement === container && (childList || !hit.classList.contains('is-completed')) ? hit : null;
 					after = Boolean(target && clientY > target.getBoundingClientRect().top + target.getBoundingClientRect().height / 2);
 				}
 				target?.addClass('is-drop-target');
 				if (target) target.dataset.dropAfter = String(after);
-				if (topDrop && target) {
-					// Show the actual first free slot, not an off-screen preview in a long list.
-					const targetTop = target.getBoundingClientRect().top;
-					if (targetTop < bounds.top || targetTop >= bounds.bottom - 2) scroller.scrollTop += targetTop - bounds.top;
+				if ((topDrop || bottomDrop) && target) {
+					const rect = target.getBoundingClientRect();
+					const line = after ? rect.bottom : rect.top;
+					if (line < bounds.top || line >= bounds.bottom - 2) scroller.scrollTop += line - (after ? bounds.bottom - 2 : bounds.top);
 				} else {
 					if (clientY < bounds.top + 32) scroller.scrollTop -= 14;
 					if (clientY > bounds.bottom - 32) scroller.scrollTop += 14;
 				}
 			};
-			const end = (event: Event) => {
+			const end = (event: Event, point?: Touch | PointerEvent) => {
+				if (point && (point.clientX !== lastX || point.clientY !== lastY)) {
+					lastX = point.clientX; lastY = point.clientY;
+					if (dragging) updateDrop(lastX, lastY);
+				}
 				const targetId = target?.dataset.id;
 				const key = this.store.state.swipeAction;
 				const swipe = allowSwipe && !inMulti && !held && !dragging && axis === 'left' && x - lastX >= 56 && x - lastX > Math.abs(lastY - y) * 1.5;
@@ -1899,9 +1916,9 @@ export class ArrangeView extends ItemView {
 				if (held && canDrag()) e.preventDefault();
 				const p = e.touches[0]; if (p && e.touches.length === 1) move(p.clientX, p.clientY, e); else cancel();
 			};
-			const touchEnd = (e: TouchEvent) => { const p = e.changedTouches[0]; if (p) { lastX = p.clientX; lastY = p.clientY; } end(e); };
+			const touchEnd = (e: TouchEvent) => end(e, e.changedTouches[0]);
 			const mouseMove = (e: PointerEvent) => move(e.clientX, e.clientY, e);
-			const mouseEnd = (e: PointerEvent) => { lastX = e.clientX; lastY = e.clientY; end(e); };
+			const mouseEnd = (e: PointerEvent) => end(e, e);
 			if (touch) {
 				doc.addEventListener('touchmove', touchMove, { passive: false });
 				doc.addEventListener('touchend', touchEnd, { passive: false });
