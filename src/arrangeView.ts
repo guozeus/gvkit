@@ -1560,8 +1560,6 @@ export class ArrangeView extends ItemView {
 		if (defaultMainList || this.choosingParent?.id === null) {
 			const byId = new Map(this.store.items.map(item => [item.id, item]));
 			items = items.filter(item => {
-				// Yesterday's target returns to the main list even inside a folded project.
-				if (defaultMainList && this.store.state.dailyGoal?.returnedId === item.id) return true;
 				const seen = new Set([item.id]);
 				let parent = item.parent;
 				while (parent && !seen.has(parent)) {

@@ -151,8 +151,17 @@ pinned: false
 		view.searchOpen = false; view.searchInput.value = ''; view.filter = 'today';
 		assert.deepEqual(visibleIds(), [grand, deep], 'today semantics remain outside default folding');
 		view.filter = 'all';
-		store.state.dailyGoal = { day: '2026-12-10', id: null, returnedId: direct };
-		assert.deepEqual(visibleIds(), [project, direct, other], 'returnedId keeps the established exception');
+		await store.configure({ dailyGoal: { day: '2000-01-01', id: grand } });
+		await store.enter();
+		assert.equal(store.state.dailyGoal.id, null);
+		assert.equal(store.state.dailyGoal.returnedId, grand);
+		assert.deepEqual(visibleIds(), [project, other], 'yesterday’s unfinished grandchild stays folded');
+		view.choosingParent = { id: null };
+		assert.deepEqual(visibleIds(), [project, other], 'the daily goal picker uses the same folding rule');
+		view.choosingParent = null;
+		view.searchOpen = true;
+		view.searchInput.value = '孙级下级';
+		assert.deepEqual(visibleIds(), [grand], 'the original goal is still searchable');
 	} finally {
 		await model.close();
 		await rm(dir, { recursive: true, force: true });

@@ -1459,20 +1459,21 @@ async function exerciseView(director: boolean, itemLinks = false) {
 		assert.equal(view.list.querySelector(`[data-id="${dailyTarget}"] button`).getAttribute('aria-disabled'), 'true');
 		view.finishParentChoice();
 		assert.equal(goalOrder.length, store.state.order.length);
-		// An unfinished goal under a folded project must return visibly at the
-		// front, without unfolding the project or exposing its other children.
+		// Rollover keeps the underlying order while the project stays folded.
 		await store.toggleDevelopmentProject(dailyTarget);
 		const foldedSibling = await store.create('仍应折叠的其它下级', dailyTarget);
 		await store.setDailyGoal(replacement);
 		await store.configure({ dailyGoal: { day: '2000-01-01', id: replacement } });
+		await store.enter();
 		await view.reload();
 		assert.equal(store.state.dailyGoal.id, null);
 		assert.equal(store.state.order[0], replacement);
-		assert.equal(view.list.querySelector('.gvkit-arrange-row[data-id]').dataset.id, replacement);
+		assert.ok(view.list.querySelector('.gvkit-arrange-goal-empty'));
+		assert.equal(view.list.querySelector(`[data-id="${replacement}"]`), null);
 		assert.equal(view.list.querySelector(`[data-id="${foldedSibling}"]`), null);
 		assert.ok(store.items.find((x: any) => x.id === dailyTarget).developmentProject);
 		const secondStore = new ArrangeStore(app); await secondStore.load();
-		assert.equal(secondStore.state.dailyGoal.returnedId, replacement, 'return visibility travels in the original state file');
+		assert.equal(secondStore.state.dailyGoal.returnedId, replacement, 'rollover retains the returned item ID');
 		await store.setDailyGoal(replacement); await store.complete(replacement, true); await view.reload();
 		const achievedCount = store.facts().x;
 		await store.archive(replacement); await view.reload();
