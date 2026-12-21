@@ -28,7 +28,6 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
             close(){this.contentEl.remove();this.onClose?.()}
         }
         export class Notice { constructor(){} }
-        export const requestUrl = options => globalThis.sheetRequest(options);
     `;
     const { outputFiles } = await build({ entryPoints: ['src/dingtalkSheet.ts'], bundle: true, write: false,
         format: 'esm', platform: 'node', plugins: [{ name: 'obsidian', setup(b) {
@@ -42,40 +41,36 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
     const saved: any[] = [];
     let override: Record<string, unknown> = {};
     let latestRequest: any;
-    let lookupStatus = 200;
-    let bindingStatus = 200;
-    const earlierBindings: any[] = [];
-    let losePostReply = false;
-    const receipt = () => ({ root: latestRequest.root, request_id: latestRequest.request_id, url: latestRequest.link,
-        note_indent: latestRequest.note_indent, binding_id: 'binding', status: 'synced', checked: 9,
-        added: 0, corrected: 0, moved: 0, deleted: 0, ...override });
-    g.sheetRequest = async (options: any) => {
-        calls.push(options);
-        if (options.url.endsWith('/targets')) {
-            const link = JSON.parse(options.body).link as string;
-            return { status: 200, json: link.includes('iframeQuery')
-                ? { sheets: [{ id: 'st-first', name: '第一页' }, { id: 'st-template', name: '模板' }] }
-                : { sheets: [{ id: 'st-only', name: '唯一页签' }] } };
-        }
-        if (options.method === 'GET' && options.url.endsWith('/sheets?root=root')) {
-            assert.match(document.body.textContent!, /设置已保存，正在等待同步/);
-            assert.doesNotMatch(document.body.textContent!, /内容一致|已核对|核对受阻/);
-            const latest = saved.at(-1);
-            const binding = earlierBindings.length ? earlierBindings.shift()
-                : { root: 'root', url: latest[1], note_indent: latest[2], status: 'synced' };
-            return { status: bindingStatus, json: { binding } };
-        }
-        if (options.method === 'POST') {
-            assert.ok(options.url.endsWith('/check'));
-            latestRequest = JSON.parse(options.body);
-            if (losePostReply) throw Error('test: response lost');
-            return { status: 200, json: receipt() };
-        }
-        const url = new URL(options.url);
-        assert.ok(url.pathname.endsWith('/check'));
-        assert.equal(url.searchParams.get('root'), latestRequest.root);
-        assert.equal(url.searchParams.get('request_id'), latestRequest.request_id);
-        return { status: lookupStatus, json: receipt() };
+    let multiple = false;
+    let pending = false;
+    let unavailable = false;
+    const files = new Map<string, {path: string; raw: string}>();
+    const vault = {
+        getAbstractFileByPath: () => null,
+        createFolder: async (path: string) => { assert.equal(path, 'settings/gvkit/dingtalk'); },
+        getFileByPath: (path: string) => files.get(path),
+        create: async (path: string, raw: string) => {
+            assert.match(raw, /^<!-- gvkit-dingtalk-request -->\n/);
+            const request = JSON.parse(raw.split('\n')[1]!);
+            assert.equal(path, 'settings/gvkit/dingtalk/' + request.request_id + '.md');
+            assert.equal(files.has(path), false);
+            calls.push(request);
+            if (request.kind === 'check') latestRequest = request;
+            if (unavailable) throw Error('offline');
+            files.set(path, {path, raw});
+        },
+        read: async (file: {path: string; raw: string}) => {
+            if (pending || file.raw.startsWith('<!-- gvkit-dingtalk-reply')) return file.raw;
+            const request = JSON.parse(file.raw.split('\n')[1]!);
+            const result = request.kind === 'tabs'
+                ? { sheets: multiple ? [{ id: 'st-first', name: '第一页' }, { id: 'st-template', name: '模板' }]
+                    : [{ id: 'st-only', name: '唯一页签' }] }
+                : { root: request.root, url: request.link, note_indent: request.note_indent,
+                    binding_id: 'binding', status: 'synced', checked: 9, added: 0, corrected: 0, moved: 0, deleted: 0 };
+            file.raw = '<!-- gvkit-dingtalk-reply -->\n' + JSON.stringify({ request_id: request.request_id, ...result, ...override });
+            return file.raw;
+        },
+        delete: async (file: {path: string}) => { files.delete(file.path); },
     };
     const { DingTalkSheets } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
     const store = {
@@ -84,9 +79,8 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
         load: async () => {},
         setSheetPublication: async (...args: any[]) => { saved.push(args); },
     };
-    const plugin = { app: { secretStorage: { getSecret: () => 'device-key' } } };
-    const settings = { getCollabSecretRef: () => 'gvkit-collab-board-device' };
-    const ui = new DingTalkSheets(plugin, store, settings);
+    const plugin = { app: { vault } };
+    const ui = new DingTalkSheets(plugin, store);
     const node = 'a'.repeat(32);
     const open = async () => {
         await ui.open({ root: 'root', current: () => true });
@@ -100,18 +94,16 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
         let view = await open();
         assert.match(document.body.textContent!, /粘贴钉钉表格链接.*确定.*页签列表.*点选要同步的页签/);
         const exact = `https://alidocs.dingtalk.com/i/nodes/${node}?sheetId=st-exact&iframeQuery=anchorId%3D123`;
-        earlierBindings.push(null);
         view.input.value = exact;
         await view.confirm.onclick!(new window.MouseEvent('click'));
         await Promise.resolve();
         assert.deepEqual(saved, [['root', exact, 2]]);
-        assert.deepEqual(calls.map(c => c.method), ['GET', 'GET', 'POST']);
-        assert.equal(latestRequest.link, exact);
+        assert.deepEqual(calls.map(c => c.kind), ['check']);
+        assert.equal(latestRequest.link, exact.split('&')[0]);
         assert.match(document.body.textContent!, /已核对 9 行，内容一致/);
 
         ui.panel?.close();
         view = await open();
-        earlierBindings.push({ root: 'root', url: exact, note_indent: 2, status: 'synced' });
         view.input.value = `https://alidocs.dingtalk.com/i/nodes/${node}`;
         await view.confirm.onclick!(new window.MouseEvent('click'));
         await Promise.resolve();
@@ -120,6 +112,7 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
 
         ui.panel?.close();
         view = await open();
+        multiple = true;
         view.input.value = `https://alidocs.dingtalk.com/i/nodes/${node}?iframeQuery=anchorId%3D456`;
         await view.confirm.onclick!(new window.MouseEvent('click'));
         assert.match(document.body.textContent!, /选择要同步的页签/);
@@ -132,7 +125,6 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
         ui.panel?.close();
         view = await open();
         view.input.value = exact;
-        earlierBindings.push({ root: 'root', url: exact, note_indent: 2, status: 'synced' });
         document.querySelector<HTMLInputElement>('input[type=number]')!.value = '5';
         await view.confirm.onclick!(new window.MouseEvent('click'));
         await Promise.resolve();
@@ -145,18 +137,22 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
         assert.equal(view.input.value, exact);
         assert.equal(document.querySelector<HTMLInputElement>('input[type=number]')!.value, '5');
         const count = calls.length;
-        override = { status: 'checking', binding_id: null };
-        const pending = view.confirm.onclick!(new window.MouseEvent('click'));
+        pending = true;
+        const waiting = view.confirm.onclick!(new window.MouseEvent('click'));
         await view.confirm.onclick!(new window.MouseEvent('click'));
+        await new Promise(resolve => setImmediate(resolve));
         assert.equal(calls.length, count + 1);
         assert.match(document.body.textContent!, /正在核对/);
         assert.notEqual(latestRequest.request_id, priorId);
         override = { added: 1, corrected: 2, moved: 3, deleted: 4 };
-        await pending;
+        pending = false;
+        await waiting;
         assert.match(document.body.textContent!, /已核对 9 行，补齐 1 行，修正 2 行，移动 3 行，删除 4 行/);
         for (const [data, expected] of [
             [{ request_id: priorId }, /回执与本次核对不符/],
             [{ note_indent: 2 }, /回执与本次核对不符/],
+            [{ url: exact.split('?')[0] + '?sheetId=other' }, /回执与本次核对不符/],
+            [{ root: 'other' }, /回执与本次核对不符/],
             [{ checked: null }, /结果不完整/],
             [{ status: 'blocked', reason: 'unbound' }, /页签尚未绑定/],
             [{ status: 'blocked', reason: 'settings_changed' }, /发布设置尚未同步/],
@@ -168,51 +164,62 @@ test('normal DingTalk links resolve real sheets while exact links keep the exist
             await view.confirm.onclick!(new window.MouseEvent('click'));
             assert.match(document.body.textContent!, expected);
             assert.doesNotMatch(document.body.textContent!, /已核对|synthetic_unknown/);
+            if ('request_id' in data) {
+                assert.equal(files.size, 1, 'a different receipt must not be deleted');
+                assert.equal(JSON.parse([...files.values()][0]!.raw.split('\n')[1]!).request_id, priorId);
+                files.clear();
+            }
         }
         override = {};
-        losePostReply = true;
-        lookupStatus = 404;
-        view = await open();
-        await view.confirm.onclick!(new window.MouseEvent('click'));
-        assert.match(document.body.textContent!, /找不到本次核对记录/);
         assert.equal(saved.length, 4, 'unchanged confirmation never calls the source setter');
-        ui.panel?.close();
-        const checksBefore = calls.filter(c => c.url.endsWith('/check')).length;
-        bindingStatus = 503;
-        view = await open();
-        document.querySelector<HTMLInputElement>('input[type=number]')!.value = '6';
-        await view.confirm.onclick!(new window.MouseEvent('click'));
-        assert.match(document.body.textContent!, /设置已保存，暂时无法读取同步状态/);
-        bindingStatus = 200;
-        earlierBindings.push(...Array(14).fill(null));
-        view = await open();
-        document.querySelector<HTMLInputElement>('input[type=number]')!.value = '7';
-        t.mock.timers.enable({ apis: ['setTimeout'] });
-        const timeout = view.confirm.onclick!(new window.MouseEvent('click'));
-        for (let i = 0; i < 14; i++) {
-            await new Promise(resolve => setImmediate(resolve));
-            t.mock.timers.tick(5000);
-        }
-        await timeout;
-        t.mock.timers.reset();
-        assert.match(document.body.textContent!, /等待同步超时/);
-        assert.equal(earlierBindings.length, 0);
-        assert.equal(calls.filter(c => c.url.endsWith('/check')).length, checksBefore);
-        plugin.app.secretStorage.getSecret = () => '';
-        const requestCount = calls.length;
+        assert.equal(files.size, 0);
+        // Simulate a device where the board key is stale. It must never be read.
+        let secretReads = 0;
+        Object.assign(plugin.app, {secretStorage: { getSecret: () => { secretReads++; return 'stale'; } }});
+        multiple = true;
         view = await open();
         view.input.value = exact.split('?')[0]!;
         await view.confirm.onclick!(new window.MouseEvent('click'));
-        assert.match(document.body.textContent!, /复制该页签的链接/);
+        assert.match(document.body.textContent!, /选择要同步的页签/);
+        const other = [...document.querySelectorAll('button')].find(b => b.textContent === '模板') as HTMLButtonElement;
+        await other.onclick!(new window.MouseEvent('click'));
+        assert.equal(secretReads, 0);
+        assert.match(document.body.textContent!, /已核对 9 行，内容一致/);
+        assert.equal(files.size, 0);
+
+        pending = true;
+        view = await open();
         view.input.value = exact;
-        document.querySelector<HTMLInputElement>('input[type=number]')!.value = '2';
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+        const timeout = view.confirm.onclick!(new window.MouseEvent('click'));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.match(document.body.textContent!, /设置已保存，正在等待同步/);
+        assert.doesNotMatch(document.body.textContent!, /已核对/);
+        t.mock.timers.tick(181_000);
+        await timeout;
+        t.mock.timers.reset();
+        assert.match(document.body.textContent!, /设置已保存。等待核对超时/);
+        assert.equal(files.size, 0);
+        view = await open();
+        view.input.value = exact.split('?')[0]!;
+        const beforeCancel = saved.length;
+        const lookup = view.confirm.onclick!(new window.MouseEvent('click'));
+        await new Promise(resolve => setImmediate(resolve));
+        ui.panel?.close();
+        await lookup;
+        assert.equal(files.size, 0);
+        assert.equal(saved.length, beforeCancel);
+        pending = false;
+        unavailable = true;
+        view = await open();
+        document.querySelector<HTMLInputElement>('input[type=number]')!.value = '6';
         await view.confirm.onclick!(new window.MouseEvent('click'));
-        assert.deepEqual(saved.at(-1), ['root', exact, 2]);
-        assert.match(document.body.textContent!, /缺少设备认证/);
-        assert.equal(calls.length, requestCount);
+        assert.match(document.body.textContent!, /设置已保存。暂时无法核对/);
+        assert.doesNotMatch(document.body.textContent!, /复制该页签|无权|已核对/);
+        assert.deepEqual(saved.at(-1), ['root', exact, 6]);
+        assert.equal(secretReads, 0);
     } finally {
         ui.panel?.close();
-        delete g.sheetRequest;
         delete g.sheetHost;
         delete g.window;
         await window.happyDOM.close();

@@ -1,12 +1,12 @@
-import { Modal, Notice, Plugin, requestUrl } from 'obsidian';
+import { Modal, Notice, Plugin } from 'obsidian';
 import type { ArrangeStore } from './arrangeStore';
-import type { PublishSettings } from './publishSettings';
 
 export type SheetTarget = { root: string; current(): boolean };
 
-const SHEETS_API = 'https://grealm.net/collab-board/api/machine/sheets';
-const sheetLinkHint = '请在钉钉中打开目标页签，复制该页签的链接后粘贴。';
 const checkReasons: Record<string, string> = {
+    query_unavailable: '暂时无法取得钉钉结果，请稍后重试。',
+    stopped: '此页签已停止同步。',
+    binding_exists: '此页签已绑定其他事项。',
     unbound: '页签尚未绑定，请稍后重新核对。',
     settings_changed: '发布设置尚未同步，请稍后重新核对。',
     waiting_source: '正在等待自御原件或发布设置同步。',
@@ -18,7 +18,6 @@ const checkReasons: Record<string, string> = {
 };
 type ParsedLink = { link: string; url: URL; sheet: string | null };
 type SheetChoice = { id: string; name: string };
-type ApiResponse = { status: number; data: any };
 
 const parseLink = (value: string): ParsedLink => {
     const link = value.trim();
@@ -53,38 +52,75 @@ const sameTarget = (left: string, right: string): boolean => {
 
 export class DingTalkSheets {
     private panel?: Modal;
-    constructor(private plugin: Plugin, private store: ArrangeStore, private settings: PublishSettings) {}
+    constructor(private plugin: Plugin, private store: ArrangeStore) {}
 
-    private secret(): string | null {
-        return this.plugin.app.secretStorage?.getSecret(this.settings.getCollabSecretRef()) ?? null;
+    // The private Vault already carries the publication settings. Each query uses
+    // a separate control note, so an answer cannot overwrite an item or a later click.
+    private async query(payload: { kind: 'tabs' | 'check'; link: string; root?: string; note_indent?: number },
+                        current: () => boolean) {
+        const vault = this.plugin.app.vault;
+        const id = crypto.randomUUID();
+        const folder = 'settings/gvkit/dingtalk';
+        const path = folder + '/' + id + '.md';
+        const request = '<!-- gvkit-dingtalk-request -->\n' + JSON.stringify({
+            ...payload, request_id: id, created: Math.floor(Date.now() / 1000),
+        });
+        const reply = '<!-- gvkit-dingtalk-reply -->\n';
+        const checking = payload.kind === 'check';
+        const readError = checking ? '暂时无法核对，请检查自御同步后重试。' : '暂时无法读取页签，请检查自御同步后重试。';
+        try {
+            if (!vault.getAbstractFileByPath(folder)) {
+                try { await vault.createFolder(folder); }
+                catch (error) { if (!vault.getAbstractFileByPath(folder)) throw error; }
+            }
+            if (!current()) return null;
+            await vault.create(path, request);
+        } catch (error) {
+            console.error('GVKit DingTalk query creation error', error);
+            throw Error(readError);
+        }
+        let received: string | undefined;
+        try {
+            const until = Date.now() + (checking ? 180_000 : 65_000);
+            while (current()) {
+                const file = vault.getFileByPath(path);
+                const raw = file && await vault.read(file).catch(error => {
+                    console.error('GVKit DingTalk reply read error', error);
+                    throw Error(readError);
+                });
+                if (raw?.startsWith(reply)) {
+                    let result;
+                    try { result = JSON.parse(raw.slice(reply.length)); }
+                    catch { throw Error(readError); }
+                    if (result?.request_id !== id) throw Error('回执与本次核对不符，请重新核对。');
+                    received = raw;
+                    if (result.status === 'blocked') {
+                        const reason = result.reason;
+                        throw Error(typeof reason === 'string' && Object.prototype.hasOwnProperty.call(checkReasons, reason)
+                            ? checkReasons[reason]! : checking ? '本次核对未完成，请稍后重试。' : readError);
+                    }
+                    return result;
+                }
+                if (Date.now() >= until) throw Error(checking
+                    ? '等待核对超时，请稍后重新核对。' : '等待页签超时，请检查自御同步后重试。');
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+            return null;
+        } finally {
+            try {
+                const file = vault.getFileByPath(path);
+                if (file) {
+                    const raw = await vault.read(file);
+                    if ((raw === request || raw === received) && file.path === path) await vault.delete(file);
+                }
+            } catch (error) { console.warn('GVKit DingTalk query cleanup error', error); }
+        }
     }
 
-    private async call(method: 'GET' | 'POST', suffix: string, body?: unknown): Promise<ApiResponse> {
-        const secret = this.secret();
-        if (!secret) throw Error(sheetLinkHint);
-        const response = await requestUrl({ url: SHEETS_API + suffix, method,
-            headers: { Authorization: 'Bearer ' + secret, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-            ...(body ? { body: JSON.stringify(body) } : {}), throw: false });
-        let data: any = null;
-        try { data = response.json; } catch { /* An HTTP error can have an empty body. */ }
-        return { status: response.status, data };
-    }
-
-    private apiError(response: ApiResponse): Error {
-        const code = response.data?.detail?.code ?? response.data?.detail;
-        if (response.status === 401 || response.status === 403)
-            return Error(sheetLinkHint);
-        if (code === 'connection_required') return Error('钉钉连接需要重新授权。');
-        if (code === 'choose_sheet') return Error('暂时无法读取这个文档的页签，请稍后重试。');
-        return Error('暂时无法读取钉钉页签，请稍后重试。');
-    }
-
-    private async choices(link: string): Promise<SheetChoice[]> {
-        let response: ApiResponse;
-        try { response = await this.call('POST', '/targets', { link }); }
-        catch (error) { throw error instanceof Error ? error : Error('暂时无法读取钉钉页签，请稍后重试。'); }
-        if (response.status !== 200) throw this.apiError(response);
-        const rows = response.data?.sheets;
+    private async choices(url: URL, current: () => boolean): Promise<SheetChoice[]> {
+        const resultData = await this.query({ kind: 'tabs', link: url.origin + url.pathname }, current);
+        if (!current()) return [];
+        const rows = resultData?.sheets;
         if (!Array.isArray(rows) || rows.length === 0) throw Error('这个文档中没有可用的表格页签。');
         const result: SheetChoice[] = [];
         const ids = new Set<string>();
@@ -98,71 +134,20 @@ export class DingTalkSheets {
         return result;
     }
 
-    private async waitForSettings(root: string, link: string, noteIndent: number, current: () => boolean) {
-        for (let attempt = 0; attempt < 14; attempt++) {
-            if (attempt) await new Promise(resolve => setTimeout(resolve, attempt === 1 ? 1500 : 5000));
-            if (!current()) return;
-            const response = await this.call('GET', '?root=' + encodeURIComponent(root)).catch(() => {
-                throw Error('设置已保存，暂时无法读取同步状态，请检查连接后重新核对。');
-            });
-            if (response.status === 401 || response.status === 403) throw Error('设置已保存，当前设备无权读取同步状态。');
-            if (response.status !== 200) throw Error('设置已保存，暂时无法读取同步状态，请稍后重新核对。');
-            const binding = response.data?.binding;
-            if (binding?.root === root && sameTarget(binding.url, link) && binding.note_indent === noteIndent) return;
-        }
-        throw Error('设置已保存，等待同步超时，请稍后重新核对。');
-    }
-
     private async check(root: string, link: string, noteIndent: number, status: HTMLElement, current: () => boolean) {
-        if (!this.secret()) {
-            status.setText('发布设置已保留，缺少设备认证，暂时无法核对。');
-            return;
-        }
-        const requestId = crypto.randomUUID();
-        const query = '/check?' + new URLSearchParams({ root, request_id: requestId });
-        const readReceipt = () => this.call('GET', query).catch(() => {
-            throw Error('暂时无法读取本次核对回执，请检查连接后重试。');
-        });
-        let bindingId: string | null = null;
-        let response: ApiResponse;
-        try {
-            response = await this.call('POST', '/check', { root, link, note_indent: noteIndent, request_id: requestId });
-        } catch {
-            // The POST may already have reached the service. Look up this same request.
-            if (!current()) return;
-            response = await readReceipt();
-        }
-        while (current()) {
-            if (response.status === 404) throw Error('找不到本次核对记录，请重新核对。');
-            if (response.status === 401 || response.status === 403) throw Error('当前设备无权核对。');
-            if (response.status !== 200) throw Error('暂时无法取得本次核对结果，请稍后重试。');
-            const result = response.data;
-            if (result?.request_id !== requestId || result.root !== root || !sameTarget(result.url, link)
-                || result.note_indent !== noteIndent || (bindingId !== null && bindingId !== result.binding_id))
-                throw Error('回执与本次核对不符，请重新核对。');
-            bindingId = result.binding_id;
-            if (result.status === 'blocked') {
-                const reason = typeof result.reason === 'string' ? result.reason : '';
-                status.setText(Object.prototype.hasOwnProperty.call(checkReasons, reason)
-                    ? checkReasons[reason]! : '本次核对未完成，请稍后重试。');
-                return;
-            }
-            if (result.status === 'synced') {
-                const counts = [result.checked, result.added, result.corrected, result.moved, result.deleted];
-                if (typeof bindingId !== 'string' || !bindingId || !counts.every(n => Number.isSafeInteger(n) && n >= 0))
-                    throw Error('本次核对结果不完整，请重新核对。');
-                const changes = [[result.added, '补齐'], [result.corrected, '修正'],
-                    [result.moved, '移动'], [result.deleted, '删除']]
-                    .filter(([n]) => n > 0).map(([n, label]) => label + ' ' + n + ' 行');
-                status.setText('已核对 ' + result.checked + ' 行，' + (changes.join('，') || '内容一致') + '。');
-                return;
-            }
-            if (result.status !== 'checking') throw Error('本次核对状态未知，请稍后重试。');
-            status.setText(bindingId ? '正在核对…' : '正在核对，等待发布设置同步…');
-            await new Promise(resolve => setTimeout(resolve, 1500));
-            if (!current()) return;
-            response = await readReceipt();
-        }
+        const parsed = parseLink(link);
+        const result = await this.query({ kind: 'check', root, link: exactLink(parsed.url, parsed.sheet!), note_indent: noteIndent }, current);
+        if (!current()) return;
+        if (result?.root !== root || !sameTarget(result.url, link) || result.note_indent !== noteIndent)
+            throw Error('回执与本次核对不符，请重新核对。');
+        if (result.status !== 'synced') throw Error('本次核对未完成，请稍后重试。');
+        const counts = [result.checked, result.added, result.corrected, result.moved, result.deleted];
+        if (typeof result.binding_id !== 'string' || !result.binding_id || !counts.every(n => Number.isSafeInteger(n) && n >= 0))
+            throw Error('本次核对结果不完整，请重新核对。');
+        const changes = [[result.added, '补齐'], [result.corrected, '修正'],
+            [result.moved, '移动'], [result.deleted, '删除']]
+            .filter(([n]) => n > 0).map(([n, label]) => label + ' ' + n + ' 行');
+        status.setText('已核对 ' + result.checked + ' 行，' + (changes.join('，') || '内容一致') + '。');
     }
 
     async open(target: SheetTarget) {
@@ -205,18 +190,13 @@ export class DingTalkSheets {
                 if (!current()) return;
             }
             el.empty();
-            const status = el.createEl('p', { text: changed ? '设置已保存，正在等待同步…' : '正在核对…', attr: { role: 'status' } });
+            const status = el.createEl('p', { text: changed ? '设置已保存，正在等待同步核对…' : '正在核对…', attr: { role: 'status' } });
             el.createEl('a', { text: '打开表格', href: link, attr: { target: '_blank', rel: 'noopener' } });
             try {
-                if (changed && this.secret()) {
-                    await this.waitForSettings(target.root, link, noteIndent, current);
-                    if (!current()) return;
-                    status.setText('正在核对…');
-                }
                 await this.check(target.root, link, noteIndent, status, current);
             }
             catch (error) {
-                if (current()) status.setText(error instanceof Error ? error.message : '暂时无法取得本次核对结果。');
+                if (current()) status.setText((changed ? '设置已保存。' : '') + (error instanceof Error ? error.message : '暂时无法取得本次核对结果。'));
             }
         };
 
@@ -233,7 +213,7 @@ export class DingTalkSheets {
                     await save(parsed.link, noteIndent);
                     return;
                 }
-                const tabs = await this.choices(parsed.link);
+                const tabs = await this.choices(parsed.url, () => active && target.current());
                 if (!active || !target.current()) return;
                 if (tabs.length === 1) {
                     await save(exactLink(parsed.url, tabs[0]!.id), noteIndent);

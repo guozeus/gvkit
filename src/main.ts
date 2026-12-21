@@ -212,7 +212,7 @@ export default class GvkitPlugin extends Plugin {
 		});
 		registerSyncStatus(this, arrange.openDirector);
 		registerJournalReview(this);
-		sheets = new DingTalkSheets(this, arrange.store, settings);
+		sheets = new DingTalkSheets(this, arrange.store);
 		itemDocuments = new ItemDocuments(this, arrange.store);
 		registerAutoUpdate(this, () => {
 			arrange.captureForUpdate();
