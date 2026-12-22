@@ -16,7 +16,7 @@ export class ItemView {
 }
 export const Platform={isMobileApp:true,isIosApp:false,isTablet:false};
 export class Scope { constructor(parent){this.parent=parent;} register(){return {};} }
-export class Modal { constructor(){this.contentEl=document.createElement('div');} setTitle(){} open(){} close(){this.onClose?.();} }
+export class Modal { constructor(){this.contentEl=document.createElement('div');} setTitle(){} open(){window.modal=this;} close(){this.onClose?.();} }
 export class Menu { addItem(){return this;} showAtMouseEvent(){} }
 export class Setting { constructor(el){this.el=el;} addButton(){return this;} }
 export class Notice { constructor(message){(window.notices??=[]).push(message);} }
@@ -30,7 +30,10 @@ export const parseYaml=JSON.parse;
 export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';
 `;
 
-test('Arrange color editing keeps plain title semantics across list, search and copy', async () => {
+test('Arrange color editing keeps plain title semantics across list, search and copy', () => exerciseView(false));
+test('Arrange detail reconciles synced notes and protects conflicting drafts', () => exerciseView(true));
+
+async function exerciseView(sync: boolean) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-item-color-view-'));
 	const window = new Window();
 	const keys = ['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'];
@@ -66,19 +69,20 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		proto.createSpan = function (options: unknown) { return this.createEl('span', options); };
 		proto.scrollIntoView = () => {};
 		await build({ stdin: {
-			contents: `export {ArrangeView} from './src/arrangeView';export {defaultArrangeState} from './src/arrangeCore';export {V2_ACTIVATION,encodeV2} from './src/arrangeV2';export {ArrangeStore} from './src/arrangeStore';export {Platform,TFile,TFolder} from 'obsidian';`,
+			contents: `export {undo} from '@codemirror/commands';export {ArrangeView} from './src/arrangeView';export {defaultArrangeState} from './src/arrangeCore';export {V2_ACTIVATION,encodeV2} from './src/arrangeV2';export {ArrangeStore} from './src/arrangeStore';export {Platform,TFile,TFolder} from 'obsidian';`,
 			resolveDir: process.cwd(),
 		}, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'obsidian', setup(plugin) {
 			plugin.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
 			plugin.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
-		const { ArrangeView, ArrangeStore, TFile, TFolder, Platform, defaultArrangeState, V2_ACTIVATION, encodeV2 } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		const { undo, ArrangeView, ArrangeStore, TFile, TFolder, Platform, defaultArrangeState, V2_ACTIVATION, encodeV2 } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
 		const files = new Map<string, any>();
 		for (const path of ['安排/待执行', '安排/已完成', '安排/历史', 'settings/gvkit']) files.set(path, new TFolder());
 		const disk = (path: string) => join(dir, encodeURIComponent(path));
 		const vault = {
 			on: () => ({ off() {} }),
 			getMarkdownFiles: () => [...files.values()].filter(file => file instanceof TFile),
+			getFileByPath: (path: string) => files.get(path) ?? null,
 			getAbstractFileByPath: (path: string) => files.get(path) ?? null,
 			read: (file: any) => readFile(disk(file.path), 'utf8'),
 			createFolder: async (path: string) => { files.set(path, new TFolder()); },
@@ -99,6 +103,209 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		host.innerHTML = '<div class="view-header"><div class="view-header-title-container"><div class="view-header-title">Arrange</div></div></div>';
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+
+		if (sync) {
+			const current = () => store.items.find((item: any) => item.id === id);
+			const file = files.get(current().path);
+			const fresh = async (target = id) => {
+				const reader = new ArrangeStore(app); await reader.load();
+				return reader.items.find((item: any) => item.id === target);
+			};
+			const remote = async (body: string, fields = {}, target = file) => {
+				const raw = await vault.read(target);
+				const header = JSON.parse(raw.slice(4, raw.indexOf('\n---', 4)));
+				await writeFile(disk(target.path), '---\n' + JSON.stringify({...header, ...fields}, null, 2) + '\n---\n' + body);
+			};
+			const base = '甲乙丙丁戊己庚辛壬癸';
+			const latest = '~={gv-blue}甲=~乙~={gv-blue}丙=~补充一~={gv-blue}丁=~戊~={gv-blue}己=~庚辛补充二~={gv-blue}壬=~~={gv-blue}癸=~';
+			await remote(base); await view.reload(); await view.select(id);
+			const pane = view.currentPane, editor = pane.body.editor;
+			pane.body.focus(6);
+			editor.dispatch({ selection: { anchor: 8, head: 6 } });
+			pane.scroll.scrollTop = 72;
+			await remote(latest); await view.reload('vault_change');
+			await new Promise(resolve => window.requestAnimationFrame(resolve));
+			const received = pane.body.value, range = editor.state.selection.main;
+			const append = (text: string) => editor.dispatch({ changes: { from: editor.state.doc.length, insert: text } });
+			append('\n续写'); await pane.save();
+			assert.equal((await fresh()).body, latest + '\n续写');
+			assert.equal(received, latest);
+			assert.equal(received.slice(range.from, range.to), '庚辛');
+			assert.ok(range.anchor > range.head && editor.hasFocus);
+			assert.equal(pane.scroll.scrollTop, 72);
+			assert.equal(undo(editor), true); assert.equal(pane.body.value, latest);
+			append('\n再次续写'); await pane.save();
+			assert.equal((await fresh()).body, latest + '\n再次续写');
+			// Write-time changes are newer than both the screen and the store's pre-read.
+			const processFile = vault.process;
+			const firstWrites: string[] = [];
+			const pauseNext = () => {
+				const paused = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+				vault.process = async (target, change) => {
+					if (target === file) {
+						vault.process = processFile;
+						paused.resolve(); await release.promise;
+						const source = await processFile(target, change);
+						firstWrites.push(source.slice(source.indexOf('\n---', 4) + 5));
+						return source;
+					}
+					return processFile(target, change);
+				};
+				return { paused: paused.promise, release: release.resolve };
+			};
+			const parent = await store.create('上级', null);
+			const ai = '\n\n---\n\n【AI 回复】进展\n[跟进会话](mock)';
+			pane.title.focus(); await pane.save();
+			pane.title.value = '~={gv-blue}本机=~标题';
+			const titleGate = pauseNext();
+			pane.title.editor.contentDOM.blur();
+			await titleGate.paused;
+			await remote('新正文' + ai, { parent, ai_delegated: true });
+			titleGate.release(); await store.whenIdle(); await pane.save();
+			const titled = await fresh();
+			assert.equal(titled.title, '本机标题'); assert.equal(titled.titleMarkup, pane.title.value);
+			assert.equal(titled.parent, parent); assert.equal(titled.body, '新正文' + ai);
+			assert.equal(pane.body.value, '新正文'); assert.match(pane.replies.textContent, /进展/);
+			append('继续'); await pane.save();
+			assert.equal((await fresh()).body, '新正文继续' + ai);
+
+			await remote('A', { ai_delegated: false }); await view.reload();
+			append('B');
+			const gate = pauseNext();
+			const writing = pane.save(); await gate.paused;
+			await remote('XA'); append('C');
+			const leaving = view.select(null);
+			gate.release(); await Promise.all([writing, leaving]);
+			assert.equal(firstWrites.at(-1), 'XAB');
+			assert.equal((await fresh()).body, 'XABC'); assert.equal(view.currentPane, null);
+
+			await view.select(id);
+			const active = view.currentPane;
+			const ime = (event: string) => active.body.editor.contentDOM.dispatchEvent(new window.CompositionEvent(event, { bubbles: true }));
+			active.body.focus(2); ime('compositionstart');
+			await remote('前XABC'); await view.reload();
+			assert.equal(active.body.value, 'XABC');
+			ime('compositionend'); await new Promise(resolve => setTimeout(resolve, 20));
+			assert.equal(active.body.value, '前XABC', 'canceling composition receives pending sync');
+			active.body.value += 'D';
+			const slow = pauseNext(), commit = active.save(); await slow.paused;
+			await remote('另前XABC');
+			ime('compositionstart'); active.body.value += '拼';
+			slow.release(); await commit;
+			assert.equal(active.body.value, '前XABCD拼');
+			assert.equal((await fresh()).body, '另前XABCD');
+			ime('compositionend'); await new Promise(resolve => setTimeout(resolve, 20)); await active.save();
+			assert.equal((await fresh()).body, '另前XABCD拼');
+
+			active.body.value += '离线';
+			await remote('重连另前XABCD拼'); await view.reload('visibility');
+			assert.equal(active.body.value, '重连另前XABCD拼离线');
+			await active.save(); assert.equal((await fresh()).body, active.body.value);
+			await view.changeParent(id);
+			await remote('新' + active.body.value); await view.reload();
+			await view.finishParentChoice();
+			assert.equal(active.body.value, '新重连另前XABCD拼离线');
+			active.body.value += '草稿';
+			view.leaf = { view };
+			view.captureForUpdate();
+			const leaf = view.leaf;
+			await view.onClose(); view.disposers.forEach((dispose: () => void) => dispose());
+			await remote('同步新重连另前XABCD拼离线');
+			const resumed = new ArrangeStore(app);
+			view = new ArrangeView({ app, contentEl: root, containerEl: host, leaf }, resumed);
+			leaf.view = view; Object.assign(app.workspace, { activeLeaf: leaf });
+			await view.onOpen();
+			const restored = view.currentPane;
+			assert.equal(restored.body.value, '同步新重连另前XABCD拼离线草稿');
+			await new Promise(resolve => setTimeout(resolve, 700)); await resumed.whenIdle();
+			assert.equal((await fresh()).body, restored.body.value);
+
+			const published: string[] = [];
+			view.openSheet = view.openDocument = view.openCollab = () => published.push(resumed.items.find((item: any) => item.id === id).body);
+			const publish = async () => {
+				for (const action of ['openItemSheet', 'openItemDocument', 'openItemCollab'])
+					await view[action](view.currentPane, current());
+			};
+			await remote('甲乙丙丁'); await view.reload();
+			restored.body.value = '甲乙新丙丁';
+			await remote('~={gv-blue}甲=~乙丙~={gv-blue}丁=~');
+			await publish();
+			assert.deepEqual(published, Array(3).fill('~={gv-blue}甲=~乙新丙~={gv-blue}丁=~'));
+			published.length = 0;
+			await remote('乙'); await view.reload();
+			restored.body.focus(1);
+			restored.body.value = '甲'; restored.title.value = '本机题';
+			await remote('丙', { title:'同步题', title_markup:'同步题' });
+			const bytes = await vault.read(file);
+			let writes = 0;
+			vault.process = async (target, change) => {
+				const source = await processFile(target, change);
+				if (target === file) writes++;
+				return source;
+			};
+			const storage = Object.getOwnPropertyDescriptor(window, 'localStorage')!;
+			Object.defineProperty(window, 'localStorage', { configurable: true, value: {
+				getItem: () => null, setItem: () => { throw Error('no space'); },
+			} });
+			try {
+				assert.equal(await restored.save(), false);
+				assert.equal(restored.body.value, '甲'); assert.match(restored.error.textContent, /重试/);
+			} finally { Object.defineProperty(window, 'localStorage', storage); }
+			restored.body.editor.contentDOM.blur();
+			await publish(); await view.select(null); await view.select(id);
+			assert.equal(await vault.read(file), bytes);
+			assert.deepEqual(published, []); assert.equal(writes, 0);
+			assert.equal(view.currentPane.body.value, '丙');
+			const copies = () => {
+				const button = Array.from(view.currentPane.root.querySelectorAll('button')).find((el: any) => el.textContent === '查看两版') as HTMLButtonElement;
+				button.click();
+				return Array.from((window as any).modal.contentEl.querySelectorAll('textarea'), (el: any) => el.value);
+			};
+			assert.deepEqual(copies(), ['本机题\n\n甲', '同步题\n\n丙']);
+			await remote('甲乙丙'); await view.reload();
+			view.currentPane.body.value = '~={gv-blue}甲乙=~丙';
+			await remote('甲~={gv-purple}乙丙=~');
+			await publish();
+			assert.deepEqual(published, []); assert.equal(writes, 0);
+			assert.deepEqual(copies().slice(0,2), ['同步题\n\n~={gv-blue}甲乙=~丙', '同步题\n\n甲~={gv-purple}乙丙=~']);
+
+			// Extending an existing run moves a delimiter. The other edit must never
+			// move across that delimiter or be undone, even when both sides type.
+			const blue = (s: string) => '~={gv-blue}' + s + '=~';
+			for (const synced of [blue('甲乙') + '丁戊', blue('甲乙') + '增丙丁戊']) {
+				const start = blue('甲乙') + '丙丁戊';
+				await remote(start); await view.reload();
+				const body = view.currentPane.body, from = start.indexOf('丙');
+				body.focus(from);
+				body.editor.dispatch({ selection: { anchor: from, head: from + 1 } });
+				assert.ok(body.applyStyle('text-blue'));
+				body.editor.dispatch({ changes: { from: body.value.length, insert: '新句' } });
+				const local = blue('甲乙丙') + '丁戊新句';
+				assert.equal(body.value, local);
+				await remote(synced);
+				await publish();
+				assert.equal((await fresh()).body, synced);
+				assert.equal(writes, 0); assert.deepEqual(published, []);
+				assert.deepEqual(copies().slice(0, 2), ['同步题\n\n' + local, '同步题\n\n' + synced]);
+			}
+
+			Platform.isMobileApp = false;
+			await resumed.configure({ showParentDetailPane: true }); await view.reload();
+			const nextParent = await resumed.create('另一上级', null);
+			view.parentPane.body.value = '上级草稿';
+			await remote('子正文', { parent: nextParent });
+			await view.run(() => resumed.togglePin(id));
+			assert.equal((await fresh(parent)).body, '上级草稿');
+			assert.equal(view.parentPane.itemId, nextParent);
+			const parentFile = files.get((await fresh(nextParent)).path);
+			await remote('乙', {}, parentFile); await view.reload();
+			view.parentPane.body.value = '甲'; view.currentPane.body.value += '关闭前续写';
+			await remote('丙', {}, parentFile);
+			await view.onClose();
+			assert.equal((await fresh(nextParent)).body, '丙');
+			assert.equal((await fresh()).body, '子正文关闭前续写');
+			return;
+		}
 
 		let label = view.list.querySelector<HTMLElement>(`[data-id="${id}"] .gvkit-arrange-title`)!;
 		assert.equal(label.textContent, '标色标题');
@@ -124,6 +331,9 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		assert.match(store.items.find((item: any) => item.id === id).titleMarkup, /gv-bg-purple/u);
 
 		const bodyFrom = pane.body.value.indexOf('附注');
+		// happy-dom has no layout. Give the selection and its scroller visible bounds.
+		pane.scroll.getBoundingClientRect = () => new window.DOMRect(0, 0, 320, 480);
+		window.Range.prototype.getBoundingClientRect = () => new window.DOMRect(10, 50, 40, 20);
 		pane.body.focus(bodyFrom);
 		pane.body.editor.dispatch({ selection: { anchor: bodyFrom, head: bodyFrom + 2 } });
 		tools = pane.root.querySelector<HTMLElement>('.gvkit-arrange-style-tools')!;
@@ -190,4 +400,4 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 		}
 		await rm(dir, { recursive: true, force: true });
 	}
-});
+}

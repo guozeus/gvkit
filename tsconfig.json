@@ -9,6 +9,7 @@
 		"noFallthroughCasesInSwitch": true,
 		"noUncheckedIndexedAccess": true,
 		"moduleResolution": "node",
+		"rewriteRelativeImportExtensions": true,
 		"resolveJsonModule": true,
 		"isolatedModules": true,
 		"skipLibCheck": true,

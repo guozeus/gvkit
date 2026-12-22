@@ -7,6 +7,7 @@ import { App, getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder } fro
 import { createGvid, isUuidV7 } from './fileIdCore';
 import { ArrangeTrace, configFingerprint } from './arrangeTrace';
 import { delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
+import { mergeNoteText, type NoteBase, type NoteText } from './arrangeNote';
 import { removeGvkitStyleMarkup } from './formatting';
 
 export const ARRANGE_STATE_PATH = 'settings/gvkit/arrange.md';
@@ -88,6 +89,18 @@ const baseIdentity = (item: ArrangeItem): string => item.occurrenceOf ?? item.id
 const titleMarkup = (title: string, markup: unknown): string =>
 	typeof markup === 'string' && removeGvkitStyleMarkup(markup).trim() === title.trim() ? markup : title;
 const occurrenceIdentity = (item: ArrangeItem): string => item.occurrenceId ?? item.repeatInstance ?? item.id;
+export function paneNote(item: ArrangeItem) {
+	return (item.aiDelegated || item.aiInherited || item.body.includes('[跟进会话](')) && !item.occurrenceOf
+		? delegationNote(item.body) : { owner: item.body, feedback: '' };
+}
+export function noteBase(item: ArrangeItem): NoteBase {
+	return { gvid: baseIdentity(item), occurrenceId: item.occurrenceId, repeatInstance: item.repeatInstance,
+		title: (item.titleMarkup ?? item.title).replace(/\r\n?/g, '\n'), body: paneNote(item).owner.replace(/\r\n?/g, '\n') };
+}
+export class NoteConflict extends Error {
+	constructor(readonly disk: NoteText, readonly owner: string) { super('修改冲突'); }
+}
+
 function validateConfig(fields: Record<string, unknown>): void {
 	if (fields.gvkit_arrange_state !== 1 || !Array.isArray(fields.order) || !fields.order.every(id => typeof id === 'string')
 		|| !Array.isArray(fields.achievedDays) || !fields.achievedDays.every(day => typeof day === 'string'))
@@ -767,29 +780,53 @@ export class ArrangeStore {
 			await this.load();
 		});
 	}
-	private async patch(id: string, changes: Record<string, unknown>, body?: string, ownerOnly = false): Promise<void> {
-		await this.app.vault.process(this.file(id), source => {
-			const current = documentParts(source);
-			const item = this.items.find(value => value.id === id);
-			if (item?.occurrenceId) {
-				const history = current.fields.repeat_history as RepeatCompletion[];
-				const occurrence = history.find(value => value.id === item.occurrenceId);
-				if (!occurrence) throw Error('这次完成已被撤销，请刷新');
-				Object.assign(occurrence, changes, body !== undefined ? {body} : {});
-				return markdown(current.fields, current.body);
+	private async patch(id: string, changes: Record<string, unknown>, edit?: { base: NoteBase; local: NoteText }): Promise<NoteText | undefined> {
+		let written: NoteText | undefined;
+		const file = this.file(id);
+		await this.app.vault.process(file, source => {
+			const { fields, body } = documentParts(source);
+			const item = this.items.find(value => value.id === id)!;
+			const occurrence = item.occurrenceId ? (fields.repeat_history as RepeatCompletion[] | undefined)?.find(value => value.id === item.occurrenceId) : undefined;
+			if (item.occurrenceId && !occurrence) throw Error('这次完成已被撤销，请刷新');
+			let nextBody = body;
+			if (edit) {
+				const { base, local } = edit;
+				if (fields.gvkit_arrange !== true || fields.gvid !== base.gvid || item.occurrenceId !== base.occurrenceId
+					|| (!occurrence && (fields.repeat_closed === true || (fields.repeat_instance ?? undefined) !== base.repeatInstance)))
+					throw Error('事项已变化，请刷新后重试');
+				const record = occurrence ?? fields;
+				const raw = occurrence?.body ?? body;
+				const parent = this.items.find(value => value.id === fields.parent);
+				const { owner, feedback } = paneNote({ ...item, body: raw, aiDelegated: fields.ai_delegated === true,
+					aiInherited: fields.ai_excluded !== true && (parent?.aiDelegated || parent?.aiInherited) });
+				const diskTitle = titleMarkup(typeof record.title === 'string' ? record.title : file.basename, record.title_markup).replace(/\r\n?/g, '\n');
+				const diskBody = owner.replace(/\r\n?/g, '\n');
+				const title = mergeNoteText(base.title, local.title, diskTitle);
+				const merged = mergeNoteText(base.body, local.body, diskBody);
+				if (title === null || merged === null) throw new NoteConflict({ title: diskTitle, body: raw }, diskBody);
+				if (title !== diskTitle) {
+					const plain = removeGvkitStyleMarkup(title).trim();
+					if (!plain) throw Error('标题不能为空');
+					Object.assign(changes, { title: plain, title_markup: title.trim() });
+				}
+				if (merged !== diskBody) {
+					if (occurrence) occurrence.body = merged;
+					else nextBody = feedback ? merged + '\n\n' + feedback : merged;
+				}
+				written = { title: title === diskTitle ? title : title.trim(), body: merged };
 			}
-			if (ownerOnly && body !== undefined) {
-				if (current.fields.gvid !== id || current.fields.gvkit_arrange !== true) throw Error('事项已变化，请刷新后重试');
-				const { feedback } = delegationNote(current.body);
-				if (feedback) body += '\n\n' + feedback;
+			if (occurrence) Object.assign(occurrence, changes);
+			else {
+				Object.assign(fields, changes);
+				const reopened = (fields.repeat_reopened as RepeatCompletion[] | undefined)?.find(value => value.id === fields.repeat_instance);
+				if (reopened) {
+					for (const key of ['title', 'title_markup', 'parent'] as const) if (key in changes) Object.assign(reopened, {[key]:changes[key]});
+					if (nextBody !== body) reopened.body = nextBody;
+				}
 			}
-			const reopened = (current.fields.repeat_reopened as RepeatCompletion[] | undefined)?.find(value => value.id === current.fields.repeat_instance);
-			if (reopened) {
-				for (const key of ['title', 'title_markup', 'parent'] as const) if (key in changes) Object.assign(reopened, {[key]:changes[key]});
-				if (body !== undefined) reopened.body = body;
-			}
-			return markdown({ ...current.fields, ...changes }, body ?? current.body);
+			return markdown(fields, nextBody);
 		});
+		return written;
 	}
 
 	create(title: string, parent: string | null, date: string | null = null, onParentRestored?: () => void, repeat: RepeatRule | null = null): Promise<string> {
@@ -862,15 +899,25 @@ export class ArrangeStore {
 			return id;
 		});
 	}
-	edit(id: string, styledTitle: string, body: string, parent: string | null, ownerOnly = false): Promise<void> {
+	edit(id: string, styledTitle: string, body: string, parent?: string | null, base?: NoteBase): Promise<NoteText> {
+		const original = this.items.find(item => item.id === id);
+		const start = base ?? (original && noteBase(original));
 		return this.serial('edit', async () => {
-			const titleMarkup = styledTitle.trim();
-			const title = removeGvkitStyleMarkup(titleMarkup).trim();
-			if (!title.trim()) throw Error('标题不能为空');
-			parent=this.items.find(value=>value.id===parent)?.occurrenceOf ?? parent;
-			if (!validParent(this.items, id, parent)) throw Error('不能将自己或自己的下级设为上级');
-			await this.patch(id, { title, title_markup: titleMarkup, parent }, body, ownerOnly);
-			await this.load();
+			if (!start) throw Error('事项已变化，请刷新后重试');
+			const changes: Record<string, unknown> = {};
+			if (parent !== undefined && parent !== original?.parent) {
+				const target = this.items.find(value => value.id === parent)?.occurrenceOf ?? parent;
+				if (!validParent(this.items, id, target)) throw Error('不能将自己或自己的下级设为上级');
+				changes.parent = target;
+			}
+			try {
+				const written = await this.patch(id, changes, { base: start, local: { title: styledTitle, body } });
+				await this.load();
+				return written!;
+			} catch (error) {
+				if (error instanceof NoteConflict) await this.load();
+				throw error;
+			}
 		});
 	}
 	setParent(id: string, parent: string | null): Promise<void> {

@@ -1,5 +1,6 @@
 import { applyStyleToSourceSelection, isColorDelimiterStrike, type StyleAction } from './formatting';
-import { EditorState, StateField, type Range } from '@codemirror/state';
+import { noteChanges } from './arrangeNote';
+import { ChangeSet, EditorState, StateField, Transaction, type Range } from '@codemirror/state';
 import { Decoration, EditorView, keymap, placeholder, WidgetType, type DecorationSet } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown as markdownSupport, insertNewlineContinueMarkupCommand, deleteMarkupBackward } from '@codemirror/lang-markdown';
@@ -87,6 +88,17 @@ const colors = StateField.define<DecorationSet>({
 		filter: (_from, _to, value) => !value.spec.class,
 	}))],
 });
+
+export function syncNoteEditor(editor: EditorView, value: string, snapshot?: { source: string; anchor: number; head: number }): void {
+	const source = editor.state.doc.toString();
+	if (!snapshot && source === value) return;
+	const changes = ChangeSet.of(noteChanges(source, value), source.length);
+	const map = snapshot && snapshot.source !== source
+		? ChangeSet.of(noteChanges(snapshot.source, value), snapshot.source.length) : changes;
+	const { anchor, head } = snapshot ?? editor.state.selection.main;
+	const selection = { anchor: map.mapPos(anchor, anchor <= head ? 1 : -1), head: map.mapPos(head, head <= anchor ? 1 : -1) };
+	editor.dispatch({ changes, selection, annotations: Transaction.addToHistory.of(false) });
+}
 
 function applySelectedStyle(editor: EditorView, action: StyleAction): boolean {
 	const selection = editor.state.selection.main;

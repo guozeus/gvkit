@@ -9,11 +9,12 @@ import type { SheetTarget } from './dingtalkSheet';
 import type { ItemDocumentTarget } from './itemDocument';
 import { isItemDocumentEligible } from './itemDocumentCore';
 import type { CollabTarget } from './collabBoard';
-import { delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
-import { ARRANGE_STATE_PATH, ArrangeConfigError, ArrangeCreateError, ArrangeStore, type ArrangeBatchAction, type ArrangeBatchTarget, type ArrangeBatchResult } from './arrangeStore';
+import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
+import { mergeNoteText, type NoteBase, type NoteCopies, type NoteText } from './arrangeNote';
+import { noteBase, NoteConflict, paneNote, ARRANGE_STATE_PATH, ArrangeConfigError, ArrangeCreateError, ArrangeStore, type ArrangeBatchAction, type ArrangeBatchTarget, type ArrangeBatchResult } from './arrangeStore';
 import { configFingerprint, deviceArrangeTrace } from './arrangeTrace';
 import { ArrangeFeedback } from './arrangeFeedback';
-import { ArrangeBodyEditor, arrangeItemLink, ArrangeTitleEditor } from './arrangeBodyEditor';
+import { syncNoteEditor, ArrangeBodyEditor, arrangeItemLink, ArrangeTitleEditor } from './arrangeBodyEditor';
 import { ArrangeTips, renderArrangeTipsSettings } from './arrangeTips';
 import type { ArrangeComposerDraft } from './publishSettings';
 import { gvkitStyledTextSegments, removeGvkitStyleMarkup, type StyleAction } from './formatting';
@@ -91,6 +92,7 @@ type DetailPaneRole = 'current' | 'parent';
 type RowSource = 'main' | 'current-children' | 'parent-children';
 interface DetailPaneSnapshot {
 	itemId: string;
+	identity?: Pick<NoteBase, 'gvid' | 'occurrenceId' | 'repeatInstance'>;
 	title: string;
 	body: string;
 	savedTitle: string;
@@ -125,11 +127,6 @@ interface DetailPaneHost {
 	pull: (pane: DetailPane) => void;
 }
 
-function paneNote(item: ArrangeItem) {
-	return (item.aiDelegated || item.aiInherited || item.body.includes('[跟进会话](')) && !item.occurrenceOf
-		? delegationNote(item.body) : { owner: item.body, feedback: '' };
-}
-
 class DetailPane {
 	private replies!: HTMLElement;
 	private feedbackText = '';
@@ -142,9 +139,10 @@ class DetailPane {
 	readonly role: DetailPaneRole;
 	itemId: string;
 	body: ArrangeBodyEditor;
-	savedTitle: string;
-	savedBody: string;
-	composing = false;
+	private base: NoteBase;
+	private conflictPending = false;
+	private copiesButton?: HTMLButtonElement;
+	composing: 'title' | 'body' | false = false;
 	private itemPath: string;
 	private titleRow: HTMLElement;
 	private styleTools: HTMLElement;
@@ -156,6 +154,7 @@ class DetailPane {
 	private observer: ResizeObserver;
 	private editTimer: number | null = null;
 	private saving: Promise<boolean> | null = null;
+	get pendingSave(): Promise<boolean> | null { return this.saving; }
 	private restoring = false;
 	private destroyed = false;
 
@@ -163,8 +162,7 @@ class DetailPane {
 		this.role = role;
 		this.itemId = item.id;
 		this.itemPath = item.path;
-		this.savedTitle = item.titleMarkup ?? item.title;
-		this.savedBody = paneNote(item).owner;
+		this.base = noteBase(item);
 		this.root = parent.ownerDocument.createElement('section');
 		this.root.className = `gvkit-arrange-detail-pane is-${role}-pane`;
 		this.root.setAttribute('aria-label', role === 'parent' ? '上级事项详情' : '当前事项详情');
@@ -215,7 +213,7 @@ class DetailPane {
 			if (this.restoring) return;
 			this.error.hidden = true; this.title.removeAttribute('aria-invalid');
 			this.scheduleSave(); this.host.fitCaret();
-		}, this.host.fitCaret, () => this.syncStyleTools('title'));
+		}, () => { if (!this.restoring) this.host.fitCaret(); }, () => this.syncStyleTools('title'));
 		this.styleTools = this.root.createDiv({ cls: 'gvkit-arrange-style-tools', attr: { 'aria-label': '所选文字标色' } });
 		this.styleTools.hidden = true;
 		this.scroll.addEventListener('scroll', () => this.positionBodyTools());
@@ -240,11 +238,21 @@ class DetailPane {
 		this.preview.onkeydown = event => {
 			if (event.target === this.preview && event.key === 'Enter') { event.preventDefault(); this.body.focus(); }
 		};
-		for (const input of [this.title.dom, this.body.editor.contentDOM]) {
-			input.addEventListener('compositionstart', () => { this.composing = true; });
-			input.addEventListener('compositionend', () => { this.composing = false; this.scheduleSave(); });
+		for (const field of ['title', 'body'] as const) {
+			const input = this[field].editor.contentDOM;
+			input.addEventListener('compositionstart', () => { this.composing = field; });
+			input.addEventListener('compositionend', () => {
+				this.composing = false;
+				window.setTimeout(() => {
+					if (this.destroyed || this.composing) return;
+					const latest = this.host.item(this.itemId);
+					if (latest && !this.saving) this.refreshNote(latest);
+					this.scheduleSave();
+				}, 0);
+			});
 			input.addEventListener('blur', () => { void this.save(); });
 		}
+		this.checkCopies();
 		this.host.pull(this);
 		this.refresh(item);
 	}
@@ -256,7 +264,7 @@ class DetailPane {
 		return new ArrangeBodyEditor(this.preview, paneNote(item).owner, this.host.store.state.bodyPlaceholder, this.host.app, item.path, this.host.component, () => {
 			if (this.restoring) return;
 			this.error.hidden = true; this.scheduleSave();
-		}, this.host.fitCaret, () => {
+		}, () => { if (!this.restoring) this.host.fitCaret(); }, () => {
 			const current = this.host.item(this.itemId);
 			if (current) this.host.copy(this, current, true);
 		}, () => this.syncStyleTools('body'), this.host.openItemLink);
@@ -319,10 +327,8 @@ class DetailPane {
 		nav.onclick = () => this.host.select(parent.id);
 	}
 
-	refresh(item: ArrangeItem): void {
-		if (item.id !== this.itemId || this.destroyed) return;
-		const keep = this.keepEditor();
-		const { owner, feedback } = paneNote(item);
+	private refreshNote(item: ArrangeItem): void {
+		const { feedback } = paneNote(item);
 		if (this.feedbackText !== feedback) {
 			this.feedbackText = feedback;
 			this.replies.empty(); this.replies.hidden = !feedback;
@@ -331,14 +337,21 @@ class DetailPane {
 				void MarkdownRenderer.render(this.host.app, feedback, block, item.path, this.host.component);
 			}
 		}
-		if (!keep) {
-			const styledTitle = item.titleMarkup ?? item.title;
-			if (this.title.value !== styledTitle) this.title.value = styledTitle;
-			if (this.body.value !== owner) {
-				this.restoring = true; this.body.value = owner; this.restoring = false;
-			}
-			this.savedTitle = item.titleMarkup ?? item.title; this.savedBody = paneNote(item).owner;
+		const latest = noteBase(item);
+		if (latest.gvid === this.base.gvid && latest.occurrenceId === this.base.occurrenceId && latest.repeatInstance === this.base.repeatInstance) {
+			this.receive(latest);
+		} else if (!this.dirty() && !this.composing) {
+			this.receive(latest);
+			this.base = latest;
+			this.copiesButton?.remove(); this.copiesButton = undefined;
+			this.conflictPending = false;
+			this.checkCopies();
 		}
+	}
+
+	refresh(item: ArrangeItem): void {
+		if (item.id !== this.itemId || this.destroyed) return;
+		if (!this.saving) this.refreshNote(item);
 		this.itemPath = item.path;
 		this.resizeTitle();
 		this.body.placeholder = this.host.store.state.bodyPlaceholder;
@@ -384,10 +397,86 @@ class DetailPane {
 		this.actions.scrollLeft = scroll;
 	}
 
-	keepEditor(): boolean {
-		const active = this.root.ownerDocument.activeElement;
-		return this.title.value !== this.savedTitle || this.body.value !== this.savedBody || this.composing
-			|| this.title.contains(active) || this.preview.contains(active) || this.body.focused;
+	private dirty(): boolean {
+		return this.title.value !== this.base.title || this.body.value !== this.base.body;
+	}
+
+	private receive(latest: NoteText, snapshot?: DetailPaneSnapshot, resume = false): void {
+		this.restoring = true;
+		const scroll = this.scroll.scrollTop;
+		try {
+			for (const field of ['title', 'body'] as const) {
+				if (this.composing === field) continue;
+				const editor = this[field];
+				const start = snapshot && resume ? (field === 'title' ? snapshot.savedTitle : snapshot.savedBody) : this.base[field];
+				const local = snapshot && resume ? snapshot[field] : editor.value;
+				const merged = mergeNoteText(start, local, latest[field]);
+				const selection = snapshot && (field === 'title'
+					? { source: snapshot.title, anchor: snapshot.titleStart, head: snapshot.titleEnd }
+					: { source: snapshot.body, anchor: snapshot.anchor, head: snapshot.head });
+				syncNoteEditor(editor.editor, merged ?? local, selection);
+				this.base[field] = merged === null ? start : latest[field];
+			}
+		} finally {
+			this.restoring = false;
+			this.scroll.scrollTop = scroll;
+		}
+	}
+
+	private get copiesKey(): string {
+		return 'gvkit:arrange:conflicts:' + JSON.stringify([this.host.app.vault.getName?.(), this.base.gvid, this.base.occurrenceId ?? this.base.repeatInstance]);
+	}
+	private copies(): NoteCopies[] {
+		return JSON.parse(window.localStorage.getItem(this.copiesKey) ?? '[]');
+	}
+	private checkCopies(): void {
+		try { if (this.copies().length) this.showCopiesButton(); } catch { /* Saving reports unavailable storage. */ }
+	}
+	private showCopiesButton(): void {
+		if (this.copiesButton) return;
+		const button = this.copiesButton = this.scroll.createEl('button', { text: '查看两版' });
+		this.preview.before(button);
+		button.onclick = () => {
+			const modal = new Modal(this.host.app);
+			modal.setTitle('修改冲突');
+			for (const pair of this.copies()) {
+				for (const [label, note] of [['本机修改', pair.local], ['同步原件', pair.disk]] as const) {
+					modal.contentEl.createEl('h4', { text: label });
+					const text = modal.contentEl.createEl('textarea', { attr: { 'aria-label': label } });
+					text.readOnly = true;
+					text.rows = 6;
+					text.style.width = '100%';
+					text.value = note.title + '\n\n' + note.body;
+				}
+			}
+			modal.open();
+			this.conflictPending = false;
+		};
+	}
+
+	private keepConflict(error: NoteConflict): void {
+		const local = { title: this.title.value, body: this.body.value + (this.feedbackText ? '\n\n' + this.feedbackText : '') };
+		try {
+			window.localStorage.setItem(this.copiesKey, JSON.stringify([{ local, disk: error.disk }, ...this.copies()]));
+		} catch { throw Error('冲突副本保存出错'); }
+		this.showCopiesButton();
+		this.conflictPending = true;
+		this.restoring = true;
+		try {
+			syncNoteEditor(this.title.editor, error.disk.title);
+			syncNoteEditor(this.body.editor, error.owner);
+			this.base.title = error.disk.title;
+			this.base.body = error.owner;
+		} finally { this.restoring = false; }
+		this.error.hidden = true;
+		new Notice('修改冲突，两版已保留。请在事项详情点「查看两版」');
+	}
+
+	async saveForPublish(): Promise<boolean> {
+		const pending = this.conflictPending;
+		if (!(await this.save())) { new Notice('请先保存当前事项再发布。'); return false; }
+		if (this.conflictPending) { if (pending) new Notice('请先查看两版再发布'); return false; }
+		return true;
 	}
 
 	focusRole(target: EventTarget | null): 'title' | 'body' | null {
@@ -405,6 +494,7 @@ class DetailPane {
 	save(): Promise<boolean> {
 		if (this.editTimer !== null) { window.clearTimeout(this.editTimer); this.editTimer = null; }
 		if (this.saving) return this.saving;
+		if (!this.dirty()) return Promise.resolve(!this.composing);
 		this.saving = this.flush().finally(() => { this.saving = null; });
 		return this.saving;
 	}
@@ -417,12 +507,22 @@ class DetailPane {
 				this.error.textContent = '标题不能为空，请在原处补充标题'; this.error.hidden = false;
 				this.title.setAttribute('aria-invalid', 'true'); return false;
 			}
-			if (title === this.savedTitle && body === this.savedBody) return true;
+			if (!this.dirty()) return true;
 			try {
-				const item = this.host.item(this.itemId);
-				await this.host.store.edit(this.itemId, title, body, item?.parent ?? null,
-					Boolean(this.feedbackText || item?.aiDelegated || item?.aiInherited));
-				this.savedTitle = title; this.savedBody = body; this.error.hidden = true;
+				try {
+					const written = await this.host.store.edit(this.itemId, title, body, undefined, { ...this.base });
+					// The next keystroke was made against the sent draft, not the merged file.
+					this.base.title = title; this.base.body = body;
+					this.receive(written);
+					this.error.hidden = true;
+					this.conflictPending = false;
+				} catch (error) {
+					if (!(error instanceof NoteConflict)) throw error;
+					if (this.composing) return false;
+					this.keepConflict(error);
+				}
+				const latest = this.host.item(this.itemId);
+				if (latest) this.refreshNote(latest);
 			} catch (error) {
 				this.error.textContent = `${error instanceof Error ? error.message : '保存出错'}；输入已保留，离开编辑区可重试`;
 				this.error.hidden = false; return false;
@@ -433,23 +533,25 @@ class DetailPane {
 
 	capture(): DetailPaneSnapshot {
 		const active = this.root.ownerDocument.activeElement;
-		return { itemId: this.itemId, title: this.title.value, body: this.body.value,
-			savedTitle: this.savedTitle, savedBody: this.savedBody,
-			titleStart: this.title.selectionStart, titleEnd: this.title.selectionEnd,
+		const { gvid, occurrenceId, repeatInstance } = this.base;
+		return { itemId: this.itemId, identity: { gvid, occurrenceId, repeatInstance }, title: this.title.value, body: this.body.value,
+			savedTitle: this.base.title, savedBody: this.base.body,
+			titleStart: this.title.editor.state.selection.main.anchor, titleEnd: this.title.editor.state.selection.main.head,
 			anchor: this.body.editor.state.selection.main.anchor, head: this.body.editor.state.selection.main.head,
 			focus: this.title.contains(active) ? 'title' : this.body.dom.contains(active) ? 'body' : null,
 			scroll: this.scroll.scrollTop, childrenScroll: this.children.scrollTop, actionsScroll: this.actions.scrollLeft };
 	}
 
-	restore(snapshot: DetailPaneSnapshot): void {
+	restore(snapshot: DetailPaneSnapshot, resume: boolean): void {
 		if (snapshot.itemId !== this.itemId) return;
-		this.restoring = true;
-		this.title.value = snapshot.title;
-		this.title.setSelectionRange(snapshot.titleStart, snapshot.titleEnd);
-		this.body.value = snapshot.body;
-		this.body.editor.dispatch({ selection: { anchor: snapshot.anchor, head: snapshot.head } });
-		this.savedTitle = snapshot.savedTitle; this.savedBody = snapshot.savedBody;
-		this.restoring = false;
+		const identity = snapshot.identity;
+		if (resume && identity && (snapshot.title !== snapshot.savedTitle || snapshot.body !== snapshot.savedBody)
+			&& (identity.gvid !== this.base.gvid || identity.occurrenceId !== this.base.occurrenceId || identity.repeatInstance !== this.base.repeatInstance)) {
+			// A series can reuse its visible id for a different occurrence during reload.
+			this.base = { ...identity, title: snapshot.savedTitle, body: snapshot.savedBody };
+		}
+		this.receive(this.base, snapshot, resume);
+		if (resume && this.dirty()) this.scheduleSave();
 		this.resizeTitle();
 		this.scroll.scrollTop = snapshot.scroll; this.children.scrollTop = snapshot.childrenScroll; this.actions.scrollLeft = snapshot.actionsScroll;
 		if (snapshot.focus === 'title') this.title.focus();
@@ -995,9 +1097,16 @@ export class ArrangeView extends ItemView {
 	}
 	async onClose(): Promise<void> {
 		this.store.trace?.record('view.close');
-		if (this.preservingForUpdate) void this.persistDraft();
-		else await this.persistDraft();
-		if (!this.preservingForUpdate && !(await this.saveAllPanes())) return;
+		if (this.preservingForUpdate) {
+			void this.persistDraft();
+			// A new parent may be projected after reload. Finish its draft here and
+			// capture the current editor after any in-flight receipt and later typing.
+			await Promise.all([this.parentPane?.save(), this.currentPane?.pendingSave]);
+			this.rememberForUpdate(this.updateDateRestore);
+		} else {
+			await this.persistDraft();
+			if (!(await this.saveAllPanes())) return;
+		}
 		this.closed = true;
 		if (this.caretFrame !== null) this.contentEl.ownerDocument.defaultView?.cancelAnimationFrame(this.caretFrame);
 		this.caretFrame = null;
@@ -1059,7 +1168,7 @@ export class ArrangeView extends ItemView {
 			view.searchInput.value = query;
 			view.syncSearch();
 			view.paintLists();
-			await view.refreshPanes(false);
+			await view.refreshPanes();
 			view.restoreAllPanes(paneSnapshots);
 			Object.assign(view.detail.style, { height, maxHeight });
 			view.list.scrollTop = scroll;
@@ -1100,7 +1209,7 @@ export class ArrangeView extends ItemView {
 					else await this.store.refresh(trigger);
 					if (this.store.configIssue && !this.store.canInitialize) this.error(this.store.configIssue);
 					else if (this.store.goalIssue) this.error(this.store.goalIssue);
-					if (!this.closed) { this.applyComposerSettings(); this.paintLists(); await this.refreshPanes(true); }
+					if (!this.closed) { this.applyComposerSettings(); this.paintLists(); await this.refreshPanes(); }
 				} catch (error) { this.error(error); }
 				trigger = this.pendingReload ?? '';
 			} while (trigger && !this.closed);
@@ -1210,7 +1319,7 @@ export class ArrangeView extends ItemView {
 		if (this.busy) return false;
 		this.busy = true;
 		this.updateComposer();
-		try { await action(); this.paintLists(); await this.refreshPanes(false); return true; }
+		try { await action(); this.paintLists(); await this.refreshPanes(); return true; }
 		catch (error) { this.error(error); await this.reload(); return false; }
 		finally { this.busy = false; this.updateComposer(); }
 	}
@@ -1352,7 +1461,7 @@ export class ArrangeView extends ItemView {
 		this.busy=false;
 		const failed=new Set(result.failed.map(item=>item.id));
 		this.multiReceipt=result.failed.length?{original,remaining:original.filter(item=>failed.has(item.id)),action,result}:null;
-		this.paintLists();await this.refreshPanes(false);this.updateComposer();
+		this.paintLists();await this.refreshPanes();this.updateComposer();
 		if(result.failed.length){
 			const detail=result.failed.length===1?`${result.failed[0]!.title}：${result.failed[0]!.uncertain?'结果待确认':result.failed[0]!.message}`:`${result.failed.length}项未保存`;
 			this.multiFeedback(`已应用${original.length-result.failed.length}/${original.length}，${detail}`,true);
@@ -2174,20 +2283,20 @@ export class ArrangeView extends ItemView {
         modal.open();
     }
 	private async openItemDocument(pane: DetailPane, item: ArrangeItem): Promise<void> {
-		if (!(await pane.save())) { new Notice('请先保存当前事项再发布。'); return; }
+		if (!(await pane.saveForPublish())) return;
 		const current = () => this.panes().includes(pane) && pane.itemId === item.id && this.leaf.view === this
 			&& this.store.items.some(value => value.id === item.id);
 		if (current()) this.openDocument?.({ root: item.id, current,
-			published: async () => { this.paintLists(); await this.refreshPanes(false); } });
+			published: async () => { this.paintLists(); await this.refreshPanes(); } });
 	}
 	private async openItemSheet(pane: DetailPane, item: ArrangeItem): Promise<void> {
-		if (!(await pane.save())) { new Notice('请先保存当前事项再发布。'); return; }
+		if (!(await pane.saveForPublish())) return;
 		const current = () => this.panes().includes(pane) && pane.itemId === item.id && this.leaf.view === this && this.app.workspace.activeLeaf === this.leaf
             && this.store.items.some(r => r.id === item.id && r.path === item.path);
         if (current()) this.openSheet?.({ root:item.id, current });
     }
 	private async openItemCollab(pane: DetailPane, item: ArrangeItem): Promise<void> {
-		if (!(await pane.save())) { new Notice('请先保存当前事项再发布。'); return; }
+		if (!(await pane.saveForPublish())) return;
 		if (!this.panes().includes(pane) || pane.itemId !== item.id || this.leaf.view !== this) return;
 		const current = this.store.items.find(value => value.id === item.id);
 		const file = current && this.app.vault.getFileByPath(current.path);
@@ -2260,7 +2369,7 @@ export class ArrangeView extends ItemView {
 		const targetParent = this.expectedParentId(id);
 		if (!(await this.preflightPaneTransition(id, targetParent))) return;
 		this.selected = id;
-		this.paintLists(); await this.refreshPanes(false, historyIndex);
+		this.paintLists(); await this.refreshPanes(historyIndex);
 		if (fromCurrentChildren && !Platform.isMobileApp && id) this.reveal(id, this.list);
 	}
 	private async toggleComplete(id: string, rect?: DOMRect, pane?: DetailPane): Promise<void> {
@@ -2318,15 +2427,14 @@ export class ArrangeView extends ItemView {
 		return parentId && this.store.items.some(item => item.id === parentId) ? parentId : null;
 	}
 	private async saveAllPanes(): Promise<boolean> {
-		for (const pane of this.panes()) if (!(await pane.save())) return false;
-		return true;
+		return (await Promise.all(this.panes().map(pane => pane.save()))).every(Boolean);
 	}
 	private captureAllPanes(): { current?: DetailPaneSnapshot; parent?: DetailPaneSnapshot } {
 		return { current: this.currentPane?.capture(), parent: this.parentPane?.capture() };
 	}
-	private restoreAllPanes(snapshots: { current?: DetailPaneSnapshot; parent?: DetailPaneSnapshot }): void {
-		if (snapshots.parent) this.parentPane?.restore(snapshots.parent);
-		if (snapshots.current) this.currentPane?.restore(snapshots.current);
+	private restoreAllPanes(snapshots: { current?: DetailPaneSnapshot; parent?: DetailPaneSnapshot }, resume = true): void {
+		if (snapshots.parent) this.parentPane?.restore(snapshots.parent, resume);
+		if (snapshots.current) this.currentPane?.restore(snapshots.current, resume);
 	}
 	private destroyPanes(): void {
 		this.parentPane?.destroy(); this.parentPane = null;
@@ -2337,15 +2445,19 @@ export class ArrangeView extends ItemView {
 			this.parentPane && this.parentPane.itemId !== targetParentId ? this.parentPane : null,
 			this.currentPane && this.currentPane.itemId !== targetCurrentId ? this.currentPane : null,
 		].filter((pane): pane is DetailPane => Boolean(pane));
-		for (const pane of leaving) if (!(await pane.save())) return false;
-		return true;
+		return (await Promise.all(leaving.map(pane => pane.save()))).every(Boolean);
 	}
-	private async refreshPanes(preflight: boolean, historyIndex?: number): Promise<boolean> {
+	private async refreshPanes(historyIndex?: number): Promise<boolean> {
 		const opened: DetailPane[] = [];
-		const current = this.selected ? this.store.items.find(item => item.id === this.selected) : undefined;
+		const selected = this.selected;
+		let current = this.store.items.find(item => item.id === selected);
 		const currentId = current?.id ?? null;
 		const parentId = this.expectedParentId(currentId);
-		if (preflight && !(await this.preflightPaneTransition(currentId, parentId))) return false;
+		if (this.currentPane && this.currentPane.itemId !== currentId || this.parentPane && this.parentPane.itemId !== parentId) {
+			if (!(await this.preflightPaneTransition(currentId, parentId))) return false;
+			if (this.closed || this.selected !== selected) return false;
+			current = this.store.items.find(item => item.id === currentId);
+		}
 		if (Boolean(this.choosingParent) || !currentId || (this.currentPane?.itemId ?? null) !== currentId
 			|| (this.parentPane?.itemId ?? null) !== parentId) this.cancelResize?.();
 		if (this.currentPane && this.currentPane.itemId !== currentId) { this.currentPane.destroy(); this.currentPane = null; }
@@ -2371,7 +2483,7 @@ export class ArrangeView extends ItemView {
 		this.detail.toggleClass('is-full', this.full);
 		this.applyDetailPaneRatio();
 		if (!this.detail.hidden) for (const pane of opened) pane.revealLatestChild();
-		this.syncDetailHistory?.(historyIndex);
+		this.syncDetailHistory?.(typeof historyIndex === 'number' ? historyIndex : undefined);
 		return true;
 	}
 	private async setPaneReward(pane: DetailPane, item: ArrangeItem, points: number): Promise<void> {
@@ -2519,8 +2631,8 @@ export class ArrangeView extends ItemView {
 		this.searchInput.blur();
 		this.searchOpen = choice.searchOpen; this.searchInput.value = choice.query; this.searchScroll = choice.searchScroll;
 		this.syncSearch(); this.parentBar.hidden = true; this.parentError.hidden = true; this.updateComposer();
-		this.paintLists(); await this.refreshPanes(false); this.list.scrollTop = choice.scroll;
-		this.restoreAllPanes(choice.paneScrolls);
+		this.paintLists(); await this.refreshPanes(); this.list.scrollTop = choice.scroll;
+		this.restoreAllPanes(choice.paneScrolls, false);
 	}
 	private showCreateTip(text: string, error = false): void {
 		if (this.createTipTimer !== null) window.clearTimeout(this.createTipTimer);
@@ -2642,7 +2754,7 @@ export class ArrangeView extends ItemView {
 			&& !(await this.preflightPaneTransition(this.selected, null))) return false;
 		try {
 			await this.store.configure(changes);
-			this.applyComposerSettings(); this.paintLists(); await this.refreshPanes(false);
+			this.applyComposerSettings(); this.paintLists(); await this.refreshPanes();
 			return true;
 		} catch (error) { this.error(error); return false; }
 	}

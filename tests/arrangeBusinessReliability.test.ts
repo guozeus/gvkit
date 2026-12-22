@@ -76,3 +76,34 @@ test('failed child creation never overwrites a newer parent completion',async()=
  x.vault.create=async(path:string,raw:string)=>{if(path.startsWith('安排/待执行/')&&!path.endsWith('/r.md')){const p='安排/待执行/r.md';x.put(p,md({...fields(x.data.get(p)!),completed_at:'2026-11-25T00:00:00Z'})+'later parent body\n');throw Error('child save failed');}return create(path,raw);};
  await assert.rejects(s.create('child','r'),/上级状态恢复出错/);const raw=x.data.get('安排/待执行/r.md')!;assert.equal(fields(raw).completed_at,'2026-11-25T00:00:00Z');assert.ok(raw.includes('later parent body'));
 });
+
+test('note edit merges only the selected historical occurrence at process time', async () => {
+ const x=fixture(m); series(x); const store=x.store(); await store.load(); await store.complete('r',true);
+ const path='安排/待执行/r.md', header=fields(x.data.get(path)!);
+ header.repeat_history[0].body='甲乙丙';
+ x.put(path,md(header)+'未来模板'); await store.load();
+ const process=x.vault.process;
+ x.vault.process=async(file:any,change:any)=>{
+  const latest=fields(x.data.get(path)!);
+  latest.repeat_history[0].body='前甲乙丙';
+  latest.repeat_history[0].title='新标题';
+  x.put(path,md(latest)+'未来模板');
+  return process(file,change);
+ };
+ await store.edit('occ-1','r','甲乙丙后');
+ const raw=x.data.get(path)!, saved=fields(raw);
+ assert.equal(saved.repeat_history[0].body,'前甲乙丙后');
+ assert.equal(saved.repeat_history[0].title,'新标题');
+ assert.equal(saved.title,'r'); assert.ok(raw.endsWith('未来模板'));
+});
+
+test('note edit never targets a replaced file or the next repeat instance', async () => {
+ for (const change of [{gvid:'replacement'},{repeat_instance:'occ-2'}]) {
+  const x=fixture(m); series(x); const store=x.store(); await store.load();
+  const path='安排/待执行/r.md', raw=md({...fields(x.data.get(path)!),...change})+'新原件';
+  const process=x.vault.process;
+  x.vault.process=async(file:any,fn:any)=>{x.put(path,raw);return process(file,fn);};
+  await assert.rejects(store.edit('r','r','编辑中'),/事项已变化/);
+  assert.equal(x.data.get(path),raw);
+ }
+});
