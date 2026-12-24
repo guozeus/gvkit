@@ -322,6 +322,18 @@ async function exerciseView(sync: boolean) {
 		pane.title.setSelectionRange(coloredTitle.indexOf('标题'), coloredTitle.indexOf('标题') + 2);
 		let tools = pane.root.querySelector<HTMLElement>('.gvkit-arrange-style-tools')!;
 		assert.equal(tools.hidden, false);
+		const bold = tools.querySelector<HTMLButtonElement>('[aria-label="粗体"]')!;
+		assert.equal(bold.dataset.icon, 'bold');
+		bold.click();
+		assert.equal(pane.title.editor.contentDOM.querySelector('.gvkit-arrange-bold')?.textContent, '标题');
+		await pane.save();
+		const styled = store.items.find((item: any) => item.id === id);
+		assert.equal(styled.title, '标色标题');
+		assert.match(styled.titleMarkup, /gv-bold/);
+		view.paintLists();
+		assert.equal(view.list.querySelector(`[data-id="${id}"] .gvkit-arrange-bold`)?.textContent, '标题');
+		bold.click();
+		assert.equal(pane.title.value, coloredTitle);
 		const purpleBackground = tools.querySelector<HTMLButtonElement>('[aria-label="紫色背景"]')!;
 		assert.equal(purpleBackground.hasAttribute('title'), false,
 			'Obsidian aria-label tooltip must not be duplicated by a native title tooltip');
@@ -338,6 +350,13 @@ async function exerciseView(sync: boolean) {
 		pane.body.editor.dispatch({ selection: { anchor: bodyFrom, head: bodyFrom + 2 } });
 		tools = pane.root.querySelector<HTMLElement>('.gvkit-arrange-style-tools')!;
 		assert.equal(tools.hidden, false);
+		const originalNote = pane.body.value;
+		bold.click();
+		assert.equal(pane.body.editor.contentDOM.querySelector('strong')?.textContent, '附注');
+		await pane.save();
+		assert.ok(store.items.find((item: any) => item.id === id).body.includes('**附注**'));
+		bold.click();
+		assert.equal(pane.body.value, originalNote);
 		tools.querySelector<HTMLButtonElement>('[aria-label="蓝色文字"]')!.click();
 		await pane.save();
 		const saved = store.items.find((item: any) => item.id === id);
