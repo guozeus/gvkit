@@ -154,6 +154,33 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
 		if (headerMobile !== undefined) {
+			const history = host.querySelector('.gvkit-detail-history');
+			assert.equal(Boolean(history), headerMobile);
+			if (headerMobile) {
+				const slot = host.querySelector('.view-header-title-container')!;
+				assert.ok(slot.classList.contains('gvkit-history-title'));
+				assert.equal(history!.nextElementSibling, view.headline.parentElement);
+				const [back, forward] = history!.querySelectorAll('button');
+				assert.equal(back.ariaDisabled, 'true');
+				await view.select(first); await view.select(second);
+				const follow = async (button: any, id: string) => {
+					assert.equal(button.ariaDisabled, 'false');
+					button.click();
+					for (let n = 0; n < 50 && view.currentPane?.itemId !== id; n++) await new Promise(resolve => setTimeout(resolve, 5));
+					assert.equal(view.currentPane.itemId, id);
+				};
+				await follow(back, first);
+				assert.equal(back.ariaDisabled, 'true');
+				Object.defineProperty(slot, 'clientWidth', { value: 155, configurable: true });
+				events.get('layout-change')!();
+				assert.equal(history!.parentElement, slot);
+				assert.ok(root.contains(view.headline));
+				await follow(forward, second);
+				await follow(back, first);
+				await view.select(parent);
+				assert.equal(forward.ariaDisabled, 'true');
+				assert.equal(host.querySelectorAll('.gvkit-detail-history').length, 1);
+			}
 			const controls: any = root.createDiv();
 			view.headerSettings(controls);
 			const icons = [view.hierarchyButton, view.searchButton, view.settingsButton];

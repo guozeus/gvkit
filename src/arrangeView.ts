@@ -857,7 +857,10 @@ export class ArrangeView extends ItemView {
 		// Use only this leaf's title slot. Unknown/hidden host layouts keep the thin local bar.
 		const titleSlot = this.containerEl?.querySelector<HTMLElement>('.view-header-title-container');
 		const hostHeader = titleSlot?.closest<HTMLElement>('.view-header');
-		if (hostHeader && !Platform.isMobileApp) this.bindDetailHistory(hostHeader);
+		const history = Platform.isMobileApp ? header.createDiv('gvkit-detail-history') : null;
+		if (history) header.prepend(history);
+		const historyHost = history ?? hostHeader;
+		if (historyHost) this.bindDetailHistory(historyHost);
 		if (titleSlot && hostHeader) {
 			const syncHeader = () => {
 				const active = !this.closed && this.app.workspace.getActiveViewOfType(ArrangeView) === this;
@@ -865,17 +868,31 @@ export class ArrangeView extends ItemView {
 				// The reward bar fills spare space; use its text width, not its
 				// stretched width, when deciding whether the native slot fits.
 				const needed = Array.from(header.children).reduce((sum, child) => {
+					if (child === history) return sum;
 					const text = child.querySelector<HTMLElement>('.gvkit-reward-bar-text');
 					return sum + (text ? Math.max(44, text.scrollWidth + 2) : child.getBoundingClientRect().width);
 				}, 0) + (Platform.isMobileApp ? this.store.state.mobileHeaderGap + 10 : 0);
 				// Mobile tablet title bars may be hidden without losing their height.
 				// Keep the existing controls in Arrange's content instead of that host.
-				const fits = active && !Platform.isTablet && visible && titleSlot.clientWidth >= needed;
+				const usable = active && !Platform.isTablet && visible;
+				const fits = usable && titleSlot.clientWidth >= needed + (history ? 152 : 0);
+				if (history) {
+					// Leave space for the native title and the two 36px arrows.
+					const inTitle = usable && titleSlot.clientWidth >= 152;
+					titleSlot.classList.toggle('gvkit-history-title', inTitle);
+					if (inTitle && history.parentElement !== titleSlot) titleSlot.append(history);
+					if (!inTitle && history.parentElement !== header) header.prepend(history);
+					header.style.width = fits ? Math.ceil(needed) + 'px' : '';
+				}
 				titleSlot.classList.toggle('gvkit-arrange-host-title', fits);
 				if (fits) { if (header.parentElement !== titleSlot) titleSlot.append(header); }
 				else if (header.parentElement !== root) root.prepend(header);
 			};
-			this.restoreHeader = () => { titleSlot.classList.remove('gvkit-arrange-host-title'); root.prepend(header); };
+			this.restoreHeader = () => {
+				titleSlot.classList.remove('gvkit-arrange-host-title', 'gvkit-history-title');
+				history?.remove();
+				root.prepend(header);
+			};
 			this.registerEvent(this.app.workspace.on('active-leaf-change', syncHeader));
 			this.registerEvent(this.app.workspace.on('layout-change', syncHeader));
 			// The native slot can be much narrower than the window (navigation,
@@ -2333,8 +2350,14 @@ export class ArrangeView extends ItemView {
 	}
 	private bindDetailHistory(header: HTMLElement): void {
 		const nav = header.querySelector('.view-header-nav-buttons');
-		const back = nav?.querySelector('.lucide-arrow-left')?.closest('button');
-		const forward = nav?.querySelector('.lucide-arrow-right')?.closest('button');
+		const arrow = (direction: 'left' | 'right', label: string) => {
+			if (!Platform.isMobileApp) return nav?.querySelector('.lucide-arrow-' + direction)?.closest('button');
+			const button = header.createEl('button', { attr: { type: 'button', 'aria-label': label } });
+			setIcon(button, 'arrow-' + direction);
+			return button;
+		};
+		const back = arrow('left', '返回上一事项');
+		const forward = arrow('right', '前进到下一事项');
 		if (!back || !forward) return;
 
 		// Keep only this view's opened details, independent of Obsidian's file history.
@@ -2368,7 +2391,7 @@ export class ArrangeView extends ItemView {
 				if (id) void this.select(id, true, index);
 			}, true);
 		}
-		this.registerEvent((this.leaf as Events).on('history-change', update));
+		if (!Platform.isMobileApp) this.registerEvent((this.leaf as Events).on('history-change', update));
 		update();
 	}
 	private async select(id: string | null, fromCurrentChildren = false, historyIndex?: number): Promise<void> {

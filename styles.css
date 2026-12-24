@@ -119,7 +119,15 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 }
 .gvkit-arrange button { touch-action: manipulation; }
 .gvkit-arrange-header { display: flex; align-items: center; flex: 0 0 auto; gap: 0; padding: 0 4px; border-bottom: 1px solid var(--background-modifier-border); container-type: inline-size; }
-.gvkit-arrange-host-title > :not(.gvkit-arrange-header) { display: none; }
+.gvkit-arrange-host-title:not(.gvkit-history-title) > :not(.gvkit-arrange-header) { display: none; }
+.view-header-title-container.gvkit-history-title { display:flex; align-items:center; justify-content:flex-start; text-align:left; }
+.gvkit-history-title .view-header-title { flex:1 1 auto; min-width:0; text-align:left; justify-content:flex-start; }
+.gvkit-detail-history { display:flex; flex:none; margin-inline-start:auto; }
+.gvkit-detail-history button { display:flex; align-items:center; justify-content:center; width:36px; height:40px; padding:6px; border:0; box-shadow:none; background:transparent; color:var(--text-normal); touch-action:manipulation; }
+.gvkit-detail-history button[aria-disabled="true"] { opacity:.35; }
+.gvkit-detail-history button[aria-disabled="false"]:active { background:var(--background-modifier-hover); }
+.gvkit-arrange-header:has(> .gvkit-detail-history) { flex-wrap:wrap; }
+.gvkit-arrange-header > .gvkit-detail-history { margin-inline-start:0; }
 .gvkit-arrange-host-title .gvkit-arrange-header { width: 100%; min-width: 0; border: 0; padding: 0; }
 .gvkit-arrange-header .gvkit-arrange-today { flex: 0 0 auto; margin-left: 0; display: flex; align-items: center; justify-content: center; gap: 6px; height: 40px; min-width: 0; padding: 3px 4px; box-shadow: none; background: transparent; white-space: nowrap; touch-action: manipulation; }
 .gvkit-arrange-status-icon { display: flex; flex: 0 0 auto; }
