@@ -237,3 +237,10 @@ for (const color of ['blue','purple'] as const) {
   assert.deepEqual(applyStyleToSourceSelection(source,from,from+1,'clear'),off);
  });
 }
+
+test('bold toggles a multiline selection back without changing blank lines', () => {
+	const text = '一行\n\n二行';
+	const bold = toggleBoldInSourceSelection(text, 0, text.length);
+	assert.equal(bold.source, '**一行**\n\n**二行**');
+	assert.equal(toggleBoldInSourceSelection(bold.source, bold.selectionFrom, bold.selectionTo).source, text);
+});

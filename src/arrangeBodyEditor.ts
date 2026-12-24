@@ -48,8 +48,13 @@ function linkTarget(raw: string, auto = false): string {
 	return target;
 }
 
-function arrangeColors(state: EditorState): DecorationSet {
+function arrangeColors(state: EditorState, title = false): DecorationSet {
 	const source = state.doc.toString(), ranges: Range<Decoration>[] = [];
+	if (title) for (const r of titleBoldRanges(source)) {
+		ranges.push(Decoration.replace({}).range(r.fullFrom, r.contentFrom));
+		if (r.contentFrom < r.contentTo) ranges.push(Decoration.mark({ class: 'gvkit-arrange-bold' }).range(r.contentFrom, r.contentTo));
+		ranges.push(Decoration.replace({}).range(r.contentTo, r.fullTo));
+	}
 	const code: { from: number; to: number }[] = [];
 	markdown.parse(source).iterate({ enter(node) {
 		if (['InlineCode', 'FencedCode', 'IndentedCode'].includes(node.name)) { code.push({ from: node.from, to: node.to }); return false; }
@@ -81,13 +86,15 @@ function arrangeColors(state: EditorState): DecorationSet {
 	}
 	return Decoration.set(ranges, true);
 }
-const colors = StateField.define<DecorationSet>({
-	create: arrangeColors,
-	update: (value, tr) => tr.docChanged ? arrangeColors(tr.state) : value,
+const styleField = (title: boolean) => StateField.define<DecorationSet>({
+	create: state => arrangeColors(state, title),
+	update: (value, tr) => tr.docChanged ? arrangeColors(tr.state, title) : value,
 	provide: field => [EditorView.decorations.from(field), EditorView.atomicRanges.of(view => view.state.field(field).update({
 		filter: (_from, _to, value) => !value.spec.class,
 	}))],
 });
+
+const colors = styleField(false), titleStyles = styleField(true);
 
 export function syncNoteEditor(editor: EditorView, value: string, snapshot?: { source: string; anchor: number; head: number }): void {
 	const source = editor.state.doc.toString();
@@ -119,23 +126,13 @@ function applySelectedStyle(editor: EditorView, action: ArrangeStyleAction, titl
 	return true;
 }
 
-const titleBold = EditorView.decorations.compute(['doc'], state => {
-	const ranges: Range<Decoration>[] = [];
-	for (const r of titleBoldRanges(state.doc.toString())) {
-		ranges.push(Decoration.replace({}).range(r.fullFrom, r.contentFrom));
-		if (r.contentFrom < r.contentTo) ranges.push(Decoration.mark({ class: 'gvkit-arrange-bold' }).range(r.contentFrom, r.contentTo));
-		ranges.push(Decoration.replace({}).range(r.contentTo, r.fullTo));
-	}
-	return Decoration.set(ranges);
-});
-
 /** Compact styled editor for an Arrange title; source delimiters stay hidden. */
 export class ArrangeTitleEditor {
 	readonly editor: EditorView;
 	readonly dom: HTMLElement;
 	constructor(parent: HTMLElement, value: string, changed: () => void, caretChanged: () => void, selectionChanged: () => void) {
 		this.editor = new EditorView({ parent, state: EditorState.create({ doc: value, extensions: [
-			history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, colors, titleBold,
+			history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, titleStyles,
 			EditorView.editorAttributes.of({ class: 'gvkit-arrange-detail-title' }),
 			EditorView.contentAttributes.of({ 'aria-label': '事项完整标题', 'aria-multiline': 'true' }),
 			EditorView.updateListener.of(update => {

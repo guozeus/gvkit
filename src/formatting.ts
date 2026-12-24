@@ -581,10 +581,14 @@ export function toggleBoldInSourceSelection(
 
 	const rawSelection = source.slice(selectionFrom, selectionTo);
 	if (rawSelection.includes('\n')) {
-		const replacement = rawSelection
-			.split('\n')
-			.map((line) => line.length === 0 ? line : `**${line}**`)
-			.join('\n');
+		const lines = rawSelection.split('\n');
+		const wrapped = (line: string) => /^\*\*.+\*\*$/u.test(line);
+		const remove = lines.every(line => !line.trim() || wrapped(line));
+		const replacement = lines.map(line => {
+			if (!line.trim()) return line;
+			if (remove) return line.slice(2, -2);
+			return wrapped(line) ? line : `**${line}**`;
+		}).join('\n');
 		return {
 			source: replaceSourceRange(source, selectionFrom, selectionTo, replacement),
 			selectionFrom,
