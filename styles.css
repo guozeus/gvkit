@@ -579,7 +579,7 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-recent-review .internal-embed[src^="日志/基础日记/"][src$="#回顾"] .mod-header + div > [data-heading="回顾"] {
 	display: none;
 }
-.gvkit-arrange .gvkit-delegation[aria-pressed="true"] { color: #2563eb; }
+.gvkit-arrange .gvkit-delegation[aria-pressed="true"] { background: #2563eb; color: #fff; border-radius: 6px; }
 .gvkit-director-replies { padding-inline: 12px; overflow-wrap: anywhere; user-select: text; }
 
 .gvkit-director-entry.clickable-icon { position: relative; width: 28px; height: 28px; padding: 4px; flex: 0 0 auto; }
