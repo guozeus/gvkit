@@ -54,7 +54,9 @@ test('item links navigate by identity and desktop width survives reopening', () 
 
 for (const mobile of [true, false]) test(`header icon choices persist and keep menu access (mobile=${mobile})`, () => exerciseView(false, false, mobile));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean) {
+test('note hashes stay visible until heading text is entered', () => exerciseView(false, false, undefined, true));
+
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean, hashes = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -87,11 +89,23 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		proto.createDiv = function (options: unknown) { return this.createEl('div', options); };
 		proto.createSpan = function (options: unknown) { return this.createEl('span', options); };
 		proto.scrollIntoView = () => {};
-		await build({ stdin: { contents: `export {ArrangeView} from './src/arrangeView';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
+		await build({ stdin: { contents: `export {ArrangeBodyEditor} from './src/arrangeBodyEditor';export {ArrangeView} from './src/arrangeView';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
 			b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
 			b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
-		const { ArrangeView, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		const { ArrangeBodyEditor, ArrangeView, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		if (hashes) {
+			const body = new ArrangeBodyEditor(window.document.body, '', '', {}, '', {}, () => {});
+			try {
+				for (const [part, visible] of [['#', '#'], ['#', '##'], [' ', '## '], ['标题', '标题']]) {
+					body.editor.dispatch(body.editor.state.replaceSelection(part));
+					assert.equal(body.editor.contentDOM.textContent, visible);
+				}
+				assert.equal(body.value, '## 标题');
+				assert.ok(body.editor.contentDOM.querySelector('.gvkit-arrange-h2'));
+			} finally { body.destroy(); }
+			return;
+		}
 		const files = new Map<string, any>();
 		for (const path of ['安排/待执行', '安排/已完成', '安排/历史', 'settings/gvkit']) files.set(path, new TFolder());
 		const disk = (path: string) => join(dir, encodeURIComponent(path));

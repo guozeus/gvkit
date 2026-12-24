@@ -222,6 +222,8 @@ function parsedDocument(state: EditorState, app: App, path: string, component: C
 			mark(label, to - 2, 'a', { href: target, 'data-href': target, class: 'internal-link' });
 			return false;
 		}
+		// Keep the typed hashes visible until the heading has text.
+		if (name.startsWith('ATXHeading') && /^#+[ \t]*$/.test(source.slice(from, to))) return false;
 		if (name.startsWith('ATXHeading') || name.startsWith('SetextHeading')) {
 			const level = name.at(-1)!;
 			ranges.push(Decoration.line({ class: `gvkit-arrange-heading gvkit-arrange-h${level}` }).range(state.doc.lineAt(from).from));
