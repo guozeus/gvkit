@@ -1,4 +1,4 @@
-import { applyStyleToSourceSelection, isColorDelimiterStrike, type StyleAction } from './formatting';
+import { applyStyleToSourceSelection, isColorDelimiterStrike, toggleBoldInSourceSelection, toggleTitleBold, titleBoldRanges, type ArrangeStyleAction } from './formatting';
 import { noteChanges } from './arrangeNote';
 import { ChangeSet, EditorState, StateField, Transaction, type Range } from '@codemirror/state';
 import { Decoration, EditorView, keymap, placeholder, WidgetType, type DecorationSet } from '@codemirror/view';
@@ -100,11 +100,13 @@ export function syncNoteEditor(editor: EditorView, value: string, snapshot?: { s
 	editor.dispatch({ changes, selection, annotations: Transaction.addToHistory.of(false) });
 }
 
-function applySelectedStyle(editor: EditorView, action: StyleAction): boolean {
+function applySelectedStyle(editor: EditorView, action: ArrangeStyleAction, title = false): boolean {
 	const selection = editor.state.selection.main;
 	if (selection.empty) return false;
 	const source = editor.state.doc.toString();
-	const result = applyStyleToSourceSelection(source, selection.from, selection.to, action);
+	const result = action === 'bold'
+		? (title ? toggleTitleBold : toggleBoldInSourceSelection)(source, selection.from, selection.to)
+		: applyStyleToSourceSelection(source, selection.from, selection.to, action);
 	if (result.source === source) return false;
 	// Keep CodeMirror's measured lines and scroll anchor outside the styled span.
 	let from = 0, to = source.length, end = result.source.length;
@@ -117,13 +119,23 @@ function applySelectedStyle(editor: EditorView, action: StyleAction): boolean {
 	return true;
 }
 
-/** Compact color-only editor for an Arrange title; source delimiters stay hidden. */
+const titleBold = EditorView.decorations.compute(['doc'], state => {
+	const ranges: Range<Decoration>[] = [];
+	for (const r of titleBoldRanges(state.doc.toString())) {
+		ranges.push(Decoration.replace({}).range(r.fullFrom, r.contentFrom));
+		if (r.contentFrom < r.contentTo) ranges.push(Decoration.mark({ class: 'gvkit-arrange-bold' }).range(r.contentFrom, r.contentTo));
+		ranges.push(Decoration.replace({}).range(r.contentTo, r.fullTo));
+	}
+	return Decoration.set(ranges);
+});
+
+/** Compact styled editor for an Arrange title; source delimiters stay hidden. */
 export class ArrangeTitleEditor {
 	readonly editor: EditorView;
 	readonly dom: HTMLElement;
 	constructor(parent: HTMLElement, value: string, changed: () => void, caretChanged: () => void, selectionChanged: () => void) {
 		this.editor = new EditorView({ parent, state: EditorState.create({ doc: value, extensions: [
-			history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, colors,
+			history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, colors, titleBold,
 			EditorView.editorAttributes.of({ class: 'gvkit-arrange-detail-title' }),
 			EditorView.contentAttributes.of({ 'aria-label': '事项完整标题', 'aria-multiline': 'true' }),
 			EditorView.updateListener.of(update => {
@@ -144,7 +156,7 @@ export class ArrangeTitleEditor {
 	get focused(): boolean { return this.editor.hasFocus; }
 	get hasSelection(): boolean { return !this.editor.state.selection.main.empty; }
 	setSelectionRange(from: number, to: number): void { this.editor.dispatch({ selection: { anchor: from, head: to } }); }
-	applyStyle(action: StyleAction): boolean { return applySelectedStyle(this.editor, action); }
+	applyStyle(action: ArrangeStyleAction): boolean { return applySelectedStyle(this.editor, action, true); }
 	focus(): void { this.editor.focus(); }
 	blur(): void { this.editor.contentDOM.blur(); }
 	dispatchEvent(event: Event): boolean { return this.dom.dispatchEvent(event); }
@@ -382,7 +394,7 @@ export class ArrangeBodyEditor {
 	}
 	get focused(): boolean { return this.editor.hasFocus; }
 	get hasSelection(): boolean { return !this.editor.state.selection.main.empty; }
-	applyStyle(action: StyleAction): boolean { return applySelectedStyle(this.editor, action); }
+	applyStyle(action: ArrangeStyleAction): boolean { return applySelectedStyle(this.editor, action); }
 	syncRoot(): void { this.editor.setRoot(this.dom.getRootNode() as Document | ShadowRoot); }
 	focus(offset = 0): void {
 		let anchor = Math.max(0, Math.min(offset, this.editor.state.doc.length)), previous: number;

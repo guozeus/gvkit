@@ -17,7 +17,7 @@ import { ArrangeFeedback } from './arrangeFeedback';
 import { syncNoteEditor, ArrangeBodyEditor, arrangeItemLink, ArrangeTitleEditor } from './arrangeBodyEditor';
 import { ArrangeTips, renderArrangeTipsSettings } from './arrangeTips';
 import type { ArrangeComposerDraft } from './publishSettings';
-import { gvkitStyledTextSegments, removeGvkitStyleMarkup, type StyleAction } from './formatting';
+import { gvkitStyledTextSegments, plainArrangeTitle, type ArrangeStyleAction } from './formatting';
 
 export const ARRANGE_VIEW = 'gvkit-arrange';
 const DETAIL_RATIO_KEY = 'gvkit-arrange-detail-ratio';
@@ -30,7 +30,8 @@ const actions: Record<RowAction, { title: string; icon: string }> = {
 	developmentProject: { title: '开发工程', icon: 'folder-code' },
 	specialReminder: { title: '特别提醒', icon: 'bell' },
 };
-const colorActions: { action: StyleAction; title: string; icon: string }[] = [
+const styleActions: { action: ArrangeStyleAction; title: string; icon: string }[] = [
+	{ action: 'bold', title: '粗体', icon: 'bold' },
 	{ action: 'text-blue', title: '蓝色文字', icon: 'gvkit-text-blue' },
 	{ action: 'text-purple', title: '紫色文字', icon: 'gvkit-text-purple' },
 	{ action: 'bg-blue', title: '蓝色背景', icon: 'gvkit-bg-blue' },
@@ -55,9 +56,9 @@ function delegationButton(parent: HTMLElement, item: ArrangeItem, click: (event:
 
 function paintStyledTitle(label: HTMLElement, item: Pick<ArrangeItem, 'title' | 'titleMarkup'>, query = ''): void {
 	label.replaceChildren();
-	const source = item.titleMarkup && removeGvkitStyleMarkup(item.titleMarkup).trim() === item.title.trim()
+	const source = item.titleMarkup && plainArrangeTitle(item.titleMarkup).trim() === item.title.trim()
 		? item.titleMarkup : item.title;
-	const segments = gvkitStyledTextSegments(source);
+	const segments = gvkitStyledTextSegments(source, true);
 	const plain = segments.map(segment => segment.text).join('');
 	if (plain !== item.title) { label.textContent = item.title; return; }
 	const matches: { from: number; to: number }[] = [];
@@ -78,7 +79,7 @@ function paintStyledTitle(label: HTMLElement, item: Pick<ArrangeItem, 'title' | 
 		for (let index = 0; index + 1 < points.length; index++) {
 			const from = points[index]!, to = points[index + 1]!;
 			const text = segment.text.slice(from - offset, to - offset);
-			const classes = [segment.textColor ? `gvkit-text-${segment.textColor}` : '',
+			const classes = [segment.bold ? 'gvkit-arrange-bold' : '', segment.textColor ? `gvkit-text-${segment.textColor}` : '',
 				segment.backgroundColor ? `gvkit-bg-${segment.backgroundColor}` : '',
 				matches.some(match => from >= match.from && to <= match.to) ? 'gvkit-arrange-match' : ''].filter(Boolean);
 			if (!classes.length) label.append(label.ownerDocument.createTextNode(text));
@@ -214,11 +215,11 @@ class DetailPane {
 			this.error.hidden = true; this.title.removeAttribute('aria-invalid');
 			this.scheduleSave(); this.host.fitCaret();
 		}, () => { if (!this.restoring) this.host.fitCaret(); }, () => this.syncStyleTools('title'));
-		this.styleTools = this.root.createDiv({ cls: 'gvkit-arrange-style-tools', attr: { 'aria-label': '所选文字标色' } });
+		this.styleTools = this.root.createDiv({ cls: 'gvkit-arrange-style-tools', attr: { 'aria-label': '所选文字样式' } });
 		this.styleTools.hidden = true;
 		this.scroll.addEventListener('scroll', () => this.positionBodyTools());
 		this.observer.observe(this.scroll);
-		for (const action of colorActions) {
+		for (const action of styleActions) {
 			const button = iconButton(this.styleTools, action.title, action.icon, () => this.applyStyle(action.action));
 			button.addEventListener('pointerdown', event => event.preventDefault());
 		}
@@ -306,7 +307,7 @@ class DetailPane {
 		tools.style.inset = `${top}px auto auto ${left}px`;
 	}
 
-	private applyStyle(action: StyleAction): void {
+	private applyStyle(action: ArrangeStyleAction): void {
 		const editor = this.styleTarget === 'title' ? this.title : this.styleTarget === 'body' ? this.body : null;
 		if (!editor?.applyStyle(action)) return;
 		this.error.hidden = true; this.scheduleSave(); editor.editor.focus();
@@ -503,7 +504,7 @@ class DetailPane {
 		while (!this.destroyed) {
 			if (this.composing) return false;
 			const title = this.title.value, body = this.body.value;
-			if (!removeGvkitStyleMarkup(title).trim()) {
+			if (!plainArrangeTitle(title).trim()) {
 				this.error.textContent = '标题不能为空，请在原处补充标题'; this.error.hidden = false;
 				this.title.setAttribute('aria-invalid', 'true'); return false;
 			}
@@ -669,6 +670,7 @@ export class ArrangeView extends ItemView {
 		filter: 'all' | 'today' | 'overdue'; hierarchyFilter: 'all' | 'roots' | 'leaves';
 		projectsOnly: boolean; searchOpen: boolean; query: string; scroll: number; selected: string | null;
 	};
+	private settingsButton!: HTMLButtonElement;
 	private hierarchyButton!: HTMLButtonElement;
 	private searchScroll = 0;
 	private searchBar!: HTMLElement;
@@ -844,8 +846,11 @@ export class ArrangeView extends ItemView {
 			this.setFilter(this.filter === 'today' ? 'all' : 'today');
 		};
 		this.hierarchyButton = iconButton(header, '事项筛选：全部', 'list-filter', event => this.filterMenu(event));
-		this.hierarchyButton.hidden = true;
+		this.hierarchyButton.hidden = !this.store.state.showHeaderFilter;
 		this.searchButton = iconButton(header, '搜索事项', 'search', () => this.toggleSearch());
+		this.searchButton.hidden = !this.store.state.showHeaderSearch;
+		this.settingsButton = iconButton(header, '安排界面设置', 'settings', () => this.settings());
+		this.settingsButton.hidden = !this.store.state.showHeaderSettings;
 		this.moreButton = iconButton(header, '安排更多', 'more-horizontal', event => this.headerMenu(event));
 		this.rewardsView = new ArrangeRewardsView(this.app, this.store, root, header);
 		this.register(() => this.rewardsView?.close());
@@ -877,7 +882,7 @@ export class ArrangeView extends ItemView {
 			// view actions, split panes). Keep all controls in the existing local
 			// bar when that slot cannot fit them, instead of covering host actions.
 			const headerSize = new ResizeObserver(syncHeader);
-			for (const el of [titleSlot, root, this.headline, header.querySelector('.gvkit-reward-top')!]) headerSize.observe(el);
+			for (const el of [titleSlot, root, this.headline, this.hierarchyButton, this.searchButton, this.settingsButton, header.querySelector('.gvkit-reward-top')!]) headerSize.observe(el);
 			this.register(() => headerSize.disconnect());
 			this.register(() => this.restoreHeader?.());
 			syncHeader();
@@ -1434,7 +1439,7 @@ export class ArrangeView extends ItemView {
 		const bulkBusy=this.busy&&this.multi.size>0;
 		this.searchInput.disabled=bulkBusy;
 		this.completedButton.disabled=this.dateButton.disabled=bulkBusy;
-		this.moreButton.disabled=this.hierarchyButton.disabled=Boolean(this.choosingParent)||bulkBusy;
+		this.settingsButton.disabled=this.moreButton.disabled=this.hierarchyButton.disabled=Boolean(this.choosingParent)||bulkBusy;
 	}
 	private multiFeedback(message:string,error=false):void {
 		const win=this.contentEl.ownerDocument.defaultView??window;
@@ -1497,7 +1502,7 @@ export class ArrangeView extends ItemView {
 				const copyItems=this.multiFromChildren&&this.selected
 					?[...new Map([...this.directChildren(this.selected),...items].map(item=>[item.id,item])).values()].filter(item=>this.multi.has(item.id))
 					:items;
-				const text=copyItems.map(item=>removeGvkitStyleMarkup(this.paneForItem(item.id)?.title.value ?? item.title)).join('\n');
+				const text=copyItems.map(item=>plainArrangeTitle(this.paneForItem(item.id)?.title.value ?? item.title)).join('\n');
 				await navigator.clipboard.writeText(text);this.multiReceipt=null;this.multiFeedback(`已复制${items.length}项标题`);
 			}catch{this.multiFeedback('复制出错，请重试',true);}return;
 		}
@@ -1543,7 +1548,10 @@ export class ArrangeView extends ItemView {
 		this.headline.dataset.color = statusColor;
 		this.headline.setAttribute('aria-pressed', String(this.filter === 'today' && !this.searchOpen && !this.choosingParent));
 		this.headline.disabled = Boolean(this.choosingParent) || Boolean(this.store.configIssue);
-		this.moreButton.disabled = Boolean(this.choosingParent) || initializing;
+		this.hierarchyButton.hidden = !this.store.state.showHeaderFilter;
+		this.searchButton.hidden = !this.store.state.showHeaderSearch;
+		this.settingsButton.hidden = !this.store.state.showHeaderSettings;
+		this.settingsButton.disabled = this.moreButton.disabled = Boolean(this.choosingParent) || initializing;
 		this.hierarchyButton.disabled = Boolean(this.choosingParent) || initializing;
 		this.searchButton.disabled = initializing;
 		if (initializing) {
@@ -2199,7 +2207,7 @@ export class ArrangeView extends ItemView {
 		});
 	}
 	private async copyItem(item: ArrangeItem, includeBody = false, pane = this.paneForItem(item.id)): Promise<void> {
-		const title = removeGvkitStyleMarkup(pane?.title.value ?? item.title);
+		const title = plainArrangeTitle(pane?.title.value ?? item.title);
 		const feedback = paneNote(item).feedback;
 		const body = pane ? pane.body.value + (feedback ? '\n\n' + feedback : '') : item.body;
 		try {
@@ -2235,7 +2243,7 @@ export class ArrangeView extends ItemView {
 				: key === 'developmentProject' && item.developmentProject ? '取消开发工程' : this.actionLabel(key, item, scoped);
 			const row = entry(title, actions[key].icon, () => this.action(key, item, event, source, pane));
 			if (pane && key === 'copy') entry('复制事项链接', 'link', async () => {
-				const title = removeGvkitStyleMarkup(pane.title.value).trim() || item.title;
+				const title = plainArrangeTitle(pane.title.value).trim() || item.title;
 				try {
 					await navigator.clipboard.writeText(arrangeItemLink(item.occurrenceId ?? item.id, title));
 					new Notice('已复制事项链接');
@@ -2738,6 +2746,7 @@ export class ArrangeView extends ItemView {
 		const menu = new Menu();
 		menu.addItem(item => item.setTitle(facts.achieved ? '撤销今天基础特产投入达标' : '确认今天基础特产投入已达标').setIcon('sun').onClick(() => { this.tips.start(); void this.run(() => this.store.setAchieved(facts.day, !facts.achieved)); }));
 		menu.addItem(item => item.setTitle('事项筛选').setIcon('list-filter').onClick(() => this.filterMenu(event)));
+		if (this.searchButton.hidden) menu.addItem(item => item.setTitle('搜索事项').setIcon('search').onClick(() => this.toggleSearch()));
 		menu.addItem(item => item.setTitle('检查逾期事项').setIcon('calendar-clock').onClick(() => { this.tips.start(); this.setFilter('overdue'); }));
 		menu.addItem(item => item.setTitle('安排界面设置').setIcon('settings').onClick(() => { this.tips.start(); this.settings(); }));
 		menu.addItem(item => item.setTitle('复制手机快捷入口').setIcon('link').onClick(async () => {
@@ -2758,8 +2767,17 @@ export class ArrangeView extends ItemView {
 			return true;
 		} catch (error) { this.error(error); return false; }
 	}
+	private headerSettings(container: HTMLElement): void {
+		container.createEl('h4', { text: '主界面顶部图标' });
+		for (const [key, name] of [['showHeaderFilter', '事项筛选'], ['showHeaderSearch', '搜索'], ['showHeaderSettings', '安排界面设置']] as const) {
+			new Setting(container).setName(name).addToggle(toggle => toggle.setValue(this.store.state[key]).onChange(async value => {
+				if (!(await this.configureView({ [key]: value }))) toggle.setValue(this.store.state[key]);
+			}));
+		}
+	}
 	private settings(): void {
 		const modal = new Modal(this.app);
+		modal.contentEl.classList.add('gvkit-arrange-settings');
 		modal.contentEl.addEventListener('click', event => this.tips.interaction(event), true);
 		modal.contentEl.addEventListener('input', event => this.tips.interaction(event), true);
 		modal.contentEl.addEventListener('change', event => this.tips.interaction(event), true); modal.setTitle('安排界面设置');
@@ -2767,6 +2785,7 @@ export class ArrangeView extends ItemView {
 		modal.contentEl.dataset.ignoreSwipe = 'true';
 		let rowActions = [...this.store.state.rowActions];
 		const configure = (changes: Parameters<ArrangeStore['configure']>[0]) => this.configureView(changes);
+		this.headerSettings(modal.contentEl);
 		renderArrangeTipsSettings(modal.contentEl, this.store, () => this.tips.update(this.store.state));
 		const names: Record<keyof typeof ARRANGE_NUMBER_SETTINGS | keyof typeof ARRANGE_FREE_SIZES, string> = {
 			listFontSize: '列表标题字号', rowHeight: '事项行高', gripHeight: '顶部抓取触摸带高度',

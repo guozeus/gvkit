@@ -71,6 +71,9 @@ export interface ArrangeState {
 	detailActions: RowAction[];
 	swipeAction: RowAction | 'none';
 	pullDownClose: boolean;
+	showHeaderFilter: boolean;
+	showHeaderSearch: boolean;
+	showHeaderSettings: boolean;
 	showCompletedChildren: boolean;
 	showParentNavigation: boolean;
 	showParentDetailPane: boolean;
@@ -123,6 +126,7 @@ export function defaultArrangeState(): ArrangeState {
 		detailShadow: 24, bodyPlaceholder: '记录正文、链接、思路…', completedStyle: 'background', rootItemStyle: 'background',
 		composerMaxRows: 6, bodyMinRows: 3, pinColor: 'gold', checkboxScale: 80, rowRightGap: 2, completionSound: 'chime',
 		rowActions: ['parent', 'date', 'top'], detailActions: ['parent', 'date', 'top', 'pin', 'changeParent'],
+		showHeaderFilter: false, showHeaderSearch: true, showHeaderSettings: false,
 		swipeAction: 'date', pullDownClose: true, showCompletedChildren: true, showParentNavigation: true,
 		showParentDetailPane: true,
 		listFontSize: 17, rowHeight: 44, rowDividers: true,

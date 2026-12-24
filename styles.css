@@ -253,6 +253,7 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange .gvkit-arrange-detail-title .cm-line { padding: 0; }
 .gvkit-arrange .gvkit-arrange-detail-title.cm-focused { outline: none; }
 .gvkit-arrange-style-tools { position: absolute; inset-inline-end: 8px; bottom: 4px; z-index: 2; display: flex; align-items: center; gap: 2px; width: max-content; max-width: calc(100% - 16px); padding: 2px; overflow-x: auto; border-radius: 6px; background: var(--background-secondary); }
+.gvkit-arrange .gvkit-arrange-bold { font-weight: 900; }
 .gvkit-arrange-style-tools[hidden] { display: none; }
 .gvkit-arrange .gvkit-arrange-style-tools .gvkit-arrange-icon { display: flex; align-items: center; justify-content: center; width: 32px; min-width: 32px; min-height: 32px; padding: 6px; border: 0; box-shadow: none; background: transparent; touch-action: manipulation; }
 .gvkit-arrange .gvkit-arrange-style-tools .gvkit-arrange-icon svg { width: 18px; height: 18px; }
@@ -319,6 +320,10 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange-date-period > input, .gvkit-arrange-date-period > span { flex: 1; min-width: 0; text-align: center; }
 .gvkit-arrange-date-period > input { font-size: 16px; }
 .gvkit-arrange-date-period > span { font-size: 13px; }
+.gvkit-arrange-settings { --gvkit-setting-title: #155eb5; }
+.theme-dark .gvkit-arrange-settings { --gvkit-setting-title: #80baff; }
+.gvkit-arrange-settings .setting-item-name,
+.gvkit-arrange-settings .gvkit-tips-settings :is(h3, label) { color: var(--gvkit-setting-title); }
 .gvkit-arrange-size-setting .setting-item-control { flex-wrap: wrap; gap: 8px; }
 .gvkit-arrange-size-setting input[type="range"] { flex: 1 0 120px; min-width: 120px; }
 .gvkit-arrange-size-setting input[type="number"] { width: 76px; font-size: 16px; }

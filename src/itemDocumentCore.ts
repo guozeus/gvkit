@@ -1,7 +1,7 @@
 import type { ArrangeItem } from './arrangeCore';
 import type { MarkdownPostProcessorContext } from 'obsidian';
 import { parser, GFM, type MarkdownExtension } from '@lezer/markdown';
-import { escapeGvkitStyledMarkdown, removeGvkitStyleMarkup } from './formatting';
+import { escapeGvkitStyledMarkdown, plainArrangeTitle } from './formatting';
 
 export const ITEM_DOCUMENT_ROOT = 'gvkit_item_document';
 export const ITEM_DOCUMENT_BLUE = 'gvkit_item_document_completed';
@@ -157,7 +157,7 @@ export function renderItemDocument(root: ArrangeItem, children: (id: string) => 
 	const completed: LineRange[] = [];
 	const seen = new Set<string>();
 	const escapeTitle = (item: ArrangeItem) => {
-		const source = item.titleMarkup && removeGvkitStyleMarkup(item.titleMarkup).trim() === item.title.trim()
+		const source = item.titleMarkup && plainArrangeTitle(item.titleMarkup).trim() === item.title.trim()
 			? item.titleMarkup : item.title;
 		return escapeGvkitStyledMarkdown(source);
 	};

@@ -1,3 +1,4 @@
+export type ArrangeStyleAction = StyleAction | 'bold';
 export type StyleAction =
 	| 'text-blue'
 	| 'text-purple'
@@ -156,7 +157,42 @@ interface SourceStyleRange {
 	fullTo: number;
 }
 
+// Titles are plain text, so literal Markdown stars must stay visible.
+const titleBoldPattern = /~=\{gv-bold\}([\s\S]*?)=bold~/gu;
+export function plainArrangeTitle(source: string): string {
+	return removeGvkitStyleMarkup(source.replace(titleBoldPattern, '$1'));
+}
+
+export function titleBoldRanges(source: string) {
+	return Array.from(source.matchAll(titleBoldPattern), match => ({
+		fullFrom: match.index!, contentFrom: match.index! + '~={gv-bold}'.length,
+		contentTo: match.index! + match[0].length - '=bold~'.length, fullTo: match.index! + match[0].length,
+	}));
+}
+
+export function toggleTitleBold(source: string, from: number, to: number): SourceSelectionResult {
+	const spans = titleBoldRanges(source);
+	const active = spans.find(r => from >= r.fullFrom && to <= r.fullTo);
+	if (active) {
+		const { fullFrom, contentFrom, contentTo, fullTo } = active;
+		return { source: source.slice(0, fullFrom) + source.slice(contentFrom, contentTo) + source.slice(fullTo),
+			selectionFrom: fullFrom + Math.max(0, from - contentFrom),
+			selectionTo: fullFrom + Math.min(to, contentTo) - contentFrom };
+	}
+	// Merge overlapping runs instead of nesting the same title style.
+	for (const span of spans) {
+		if (span.fullFrom < to && span.fullTo > from) {
+			from = Math.min(from, span.fullFrom); to = Math.max(to, span.fullTo);
+		}
+	}
+	const content = source.slice(from, to).replace(titleBoldPattern, '$1');
+	const selectionFrom = from + '~={gv-bold}'.length;
+	return { source: source.slice(0, from) + '~={gv-bold}' + content + '=bold~' + source.slice(to),
+		selectionFrom, selectionTo: selectionFrom + content.length };
+}
+
 export interface GvkitStyledTextSegment {
+	bold?: boolean;
 	text: string;
 	textColor?: GvkitColor;
 	backgroundColor?: GvkitColor;
@@ -221,9 +257,10 @@ function collectSourceStyleRanges(source: string): SourceStyleRange[] {
 }
 
 /** Convert gvkit's lightweight source markup into visible styled runs. */
-export function gvkitStyledTextSegments(source: string): GvkitStyledTextSegment[] {
+export function gvkitStyledTextSegments(source: string, title = false): GvkitStyledTextSegment[] {
 	const ranges = collectSourceStyleRanges(source);
-	const delimiters = ranges.flatMap(range => [
+	const strong = title ? titleBoldRanges(source) : [];
+	const delimiters = [...ranges, ...strong].flatMap(range => [
 		{ from: range.fullFrom, to: range.contentFrom },
 		{ from: range.contentTo, to: range.fullTo },
 	]).sort((a, b) => a.from - b.from || b.to - a.to);
@@ -239,19 +276,20 @@ export function gvkitStyledTextSegments(source: string): GvkitStyledTextSegment[
 		const text = String.fromCodePoint(point);
 		const textColor = containing(offset, 'text')?.color;
 		const backgroundColor = containing(offset, 'bg')?.color;
+		const bold = strong.some(r => offset >= r.contentFrom && offset < r.contentTo);
 		const previous = segments.at(-1);
-		if (previous && previous.textColor === textColor && previous.backgroundColor === backgroundColor) previous.text += text;
-		else segments.push({ text, ...(textColor ? { textColor } : {}), ...(backgroundColor ? { backgroundColor } : {}) });
+		if (previous && !!previous.bold === bold && previous.textColor === textColor && previous.backgroundColor === backgroundColor) previous.text += text;
+		else segments.push({ text, ...(bold ? { bold } : {}), ...(textColor ? { textColor } : {}), ...(backgroundColor ? { backgroundColor } : {}) });
 		offset += text.length;
 	}
-	const plain = removeGvkitStyleMarkup(source);
+	const plain = title ? plainArrangeTitle(source) : removeGvkitStyleMarkup(source);
 	return segments.map(segment => segment.text).join('') === plain ? segments : [{ text: plain }];
 }
 
 /** Escape ordinary title text for Markdown while retaining only complete gvkit color delimiters. */
 export function escapeGvkitStyledMarkdown(source: string): string {
 	const escape = (text: string) => text.replace(/\r?\n/g, ' ').replace(/[\\`*_{}\[\]<>#]/g, '\\$&');
-	const tokens = collectSourceStyleRanges(source).flatMap(range => [
+	const tokens = [...collectSourceStyleRanges(source), ...titleBoldRanges(source).map(r => ({ ...r, open: "**", close: "**" }))].flatMap(range => [
 		{ from: range.fullFrom, to: range.contentFrom, text: range.open },
 		{ from: range.contentTo, to: range.fullTo, text: range.close },
 	]).sort((a, b) => a.from - b.from || b.to - a.to);

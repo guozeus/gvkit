@@ -8,7 +8,7 @@ import { createGvid, isUuidV7 } from './fileIdCore';
 import { ArrangeTrace, configFingerprint } from './arrangeTrace';
 import { delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
 import { mergeNoteText, type NoteBase, type NoteText } from './arrangeNote';
-import { removeGvkitStyleMarkup } from './formatting';
+import { plainArrangeTitle } from './formatting';
 
 export const ARRANGE_STATE_PATH = 'settings/gvkit/arrange.md';
 const TODO = '安排/待执行';
@@ -87,7 +87,7 @@ const copyState = (state: ArrangeState): ArrangeState => JSON.parse(JSON.stringi
 const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const baseIdentity = (item: ArrangeItem): string => item.occurrenceOf ?? item.id;
 const titleMarkup = (title: string, markup: unknown): string =>
-	typeof markup === 'string' && removeGvkitStyleMarkup(markup).trim() === title.trim() ? markup : title;
+	typeof markup === 'string' && plainArrangeTitle(markup).trim() === title.trim() ? markup : title;
 const occurrenceIdentity = (item: ArrangeItem): string => item.occurrenceId ?? item.repeatInstance ?? item.id;
 export function paneNote(item: ArrangeItem) {
 	return (item.aiDelegated || item.aiInherited || item.body.includes('[跟进会话](')) && !item.occurrenceOf
@@ -268,7 +268,9 @@ export class ArrangeStore {
 				const value = fields[key];
 				if (strings(value)) state[key] = value.filter((a): a is ArrangeState['rowActions'][number] => (ARRANGE_ACTIONS as readonly string[]).includes(a));
 			}
-			if (typeof fields.showCompletedChildren === 'boolean') state.showCompletedChildren = fields.showCompletedChildren;
+			for (const key of ['showCompletedChildren', 'showHeaderFilter', 'showHeaderSearch', 'showHeaderSettings'] as const) {
+				if (typeof fields[key] === 'boolean') state[key] = fields[key];
+			}
 			if (fields.swipeAction === 'none' || (ARRANGE_ACTIONS as readonly unknown[]).includes(fields.swipeAction))
 				state.swipeAction = fields.swipeAction as ArrangeState['swipeAction'];
 			if (typeof fields.pullDownClose === 'boolean') state.pullDownClose = fields.pullDownClose;
@@ -805,7 +807,7 @@ export class ArrangeStore {
 				const merged = mergeNoteText(base.body, local.body, diskBody);
 				if (title === null || merged === null) throw new NoteConflict({ title: diskTitle, body: raw }, diskBody);
 				if (title !== diskTitle) {
-					const plain = removeGvkitStyleMarkup(title).trim();
+					const plain = plainArrangeTitle(title).trim();
 					if (!plain) throw Error('标题不能为空');
 					Object.assign(changes, { title: plain, title_markup: title.trim() });
 				}

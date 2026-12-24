@@ -31,7 +31,10 @@ export class Menu {
  addItem(fn){const entry={setTitle(v){this.title=v;return this},setIcon(){return this},setDisabled(){return this},onClick(fn){this.click=fn;return this}};fn(entry);this.entries.push(entry);return this;}
  showAtMouseEvent(event){(window.menus??=[]).push({entries:this.entries,x:event.clientX,y:event.clientY,type:event.constructor.name});}
 } export class Setting {
- constructor(el){this.el=el;} addButton(fn){const el=this.el.createEl('button'); const b={setButtonText(t){el.textContent=t;return this},setCta(){return this},onClick(f){el.onclick=f;return this}};fn(b);return this;}
+ constructor(el){this.el=el;}
+ setName(name){this.name=name;return this;}
+ addToggle(fn){const t={setValue(value){this.value=value;return this},onChange(change){this.change=change;return this}};fn(t);(this.el.toggles??={})[this.name]=t;return this;}
+ addButton(fn){const el=this.el.createEl('button'); const b={setButtonText(t){el.textContent=t;return this},setCta(){return this},onClick(f){el.onclick=f;return this}};fn(b);return this;}
 }
 export class Notice { constructor(message) { (window.notices ??= []).push(message); } }
 export class TFile { constructor(path) { this.path=path;this.name=path.split('/').pop();this.basename=this.name.slice(0,-3); } }
@@ -49,7 +52,9 @@ test('director delegation and scoped navigation in an isolated Vault', () => exe
 
 test('item links navigate by identity and desktop width survives reopening', () => exerciseView(false, true));
 
-async function exerciseView(director: boolean, itemLinks = false) {
+for (const mobile of [true, false]) test(`header icon choices persist and keep menu access (mobile=${mobile})`, () => exerciseView(false, false, mobile));
+
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -117,7 +122,8 @@ async function exerciseView(director: boolean, itemLinks = false) {
 				events.set(name, () => { for (const fn of group) fn(); }); return { off: () => group.delete(callback) };
 			} } };
 		const store = new ArrangeStore(app);
-		if (director || itemLinks) { await store.load(); await store.initialize(); }
+		if (headerMobile !== undefined) tabletPlatform.isMobileApp = headerMobile;
+		if (director || itemLinks || headerMobile !== undefined) { await store.load(); await store.initialize(); }
 		if (itemLinks) {
 			tabletPlatform.isMobileApp = false;
 			Object.assign(app, {
@@ -147,6 +153,30 @@ async function exerciseView(director: boolean, itemLinks = false) {
 		Object.defineProperty(host.querySelector('.view-header-title-container'), 'clientWidth', { value: 600, configurable: true });
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+		if (headerMobile !== undefined) {
+			const controls: any = root.createDiv();
+			view.headerSettings(controls);
+			const icons = [view.hierarchyButton, view.searchButton, view.settingsButton];
+			const visible = () => icons.map(button => !button.hidden);
+			assert.deepEqual(visible(), [false, true, false]);
+			const toggles = controls.toggles;
+			await toggles['事项筛选'].change(true);
+			await toggles['安排界面设置'].change(true);
+			assert.deepEqual(visible(), [true, true, true]);
+			assert.deepEqual([...view.moreButton.parentElement.children].slice(-4).map(el => el.dataset.icon), ['list-filter', 'search', 'settings', 'more-horizontal']);
+			await toggles['搜索'].change(false);
+			const reopened = new ArrangeStore(app); await reopened.load();
+			assert.deepEqual([reopened.state.showHeaderFilter, reopened.state.showHeaderSearch, reopened.state.showHeaderSettings], [true, false, true]);
+			await toggles['事项筛选'].change(false);
+			await toggles['安排界面设置'].change(false);
+			assert.deepEqual(visible(), [false, false, false]);
+			view.moreButton.click();
+			const entries = window.menus.at(-1).entries;
+			for (const name of ['事项筛选', '搜索事项', '安排界面设置']) assert.ok(entries.some((e: any) => e.title === name));
+			entries.find((e: any) => e.title === '搜索事项').click();
+			assert.equal(view.searchBar.hidden, false);
+			return;
+		}
 		if (itemLinks) {
 			const title = '示例 [一] **甲**';
 			await store.create(title, null);
