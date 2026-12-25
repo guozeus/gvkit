@@ -1,4 +1,4 @@
-import { STATUS_PATH, checkLabel, readOverview, stages, stageOf, type Overview } from './directorStatus';
+import { STATUS_PATH, checkLabel, readOverview, recentWakes, wakeReason, stages, stageOf, type Overview } from './directorStatus';
 import { V2_ROOT } from './arrangeV2';
 import { repeatLabel, type RepeatRule } from './arrangeRepeat';
 import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from './arrangeDatePicker';
@@ -654,6 +654,8 @@ export class ArrangeView extends ItemView {
 	private hierarchyFilter: 'all' | 'roots' | 'leaves' = 'all';
 	private delegatedOnly = false;
 	private directorHome = false;
+	private showWakeLog = false;
+	private openWakeItems = new Set<string>();
 	private snapshot: Overview | null | undefined = null;
 	private snapshotRequest = 0;
 	private async refreshDirector(): Promise<void> {
@@ -1629,6 +1631,7 @@ export class ArrangeView extends ItemView {
 		const items = this.mainListItems(goal);
 		if (overview) {
 			this.list.createDiv({ cls: 'gvkit-director-health', text: checkLabel(this.snapshot), attr: { role: 'status' } });
+			this.paintWakeLog();
 			for (const key of Object.keys(stages) as (keyof typeof stages)[]) {
 				const group = items.filter(i => stageOf(i, this.snapshot) === key);
 				if (!group.length) continue;
@@ -1650,6 +1653,60 @@ export class ArrangeView extends ItemView {
 			if (item) pane.refresh(item);
 		}
 		this.pruneMulti();this.syncMulti();
+	}
+	private paintWakeLog(block = this.list.createDiv('gvkit-wakes')): void {
+		block.empty();
+		const data = recentWakes(this.snapshot);
+		if (!data) {
+			if (this.snapshot) block.createDiv({ cls: 'gvkit-director-health', text: '模型唤醒记录暂不可用' });
+			return;
+		}
+		if (!data.total) {
+			block.createDiv({ cls: 'gvkit-wake-empty', text: '近 24 小时未唤醒模型' });
+			return;
+		}
+		const toggle = (parent: HTMLElement, cls: string, name: string, count: string, open: boolean, change: () => void) => {
+			const button = parent.createEl('button', { cls: 'gvkit-wake-toggle ' + cls, attr: {
+				type: 'button', 'aria-expanded': String(open)
+			}});
+			button.createSpan({ cls: 'gvkit-wake-label', text: name });
+			button.createSpan({ cls: 'gvkit-wake-count', text: count });
+			setIcon(button.createSpan({ cls: 'gvkit-wake-arrow' }), open ? 'chevron-down' : 'chevron-right');
+			button.addEventListener('click', () => {
+				change();
+				// Replace this small read-only section without reloading an editor.
+				this.paintWakeLog(block);
+				const buttons = block.querySelectorAll<HTMLButtonElement>('.gvkit-wake-toggle');
+				Array.from(buttons).find(b => b.dataset.wake === button.dataset.wake)?.focus({ preventScroll: true });
+			});
+			return button;
+		};
+		toggle(block, 'gvkit-wake-total', '近 24 小时唤醒模型 ' + data.total + ' 次', data.groups.length + ' 项',
+			this.showWakeLog, () => { this.showWakeLog = !this.showWakeLog; });
+		if (!this.showWakeLog) return;
+		const index = new Map(this.store.items.map(item => [item.id, item]));
+		const stamp = new Intl.DateTimeFormat('zh-CN', { timeZone: this.store.state.timezone, month: '2-digit',
+			day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+		for (const { id, rows } of data.groups) {
+			const item = index.get(id);
+			const expanded = this.openWakeItems.has(id);
+			const group = block.createDiv('gvkit-wake-group');
+			const title = item?.title.trim() || (item ? '未命名事项' : '已移出列表的事项');
+			const button = toggle(group, 'gvkit-wake-item', title, rows.length + ' 次', expanded, () => {
+				if (expanded) this.openWakeItems.delete(id);
+				else this.openWakeItems.add(id);
+			});
+			button.dataset.wake = id;
+			if (!expanded) continue;
+			const detail = group.createDiv('gvkit-wake-detail');
+			for (const entry of rows) {
+				const line = detail.createDiv('gvkit-wake-row');
+				line.createEl('time', { text: stamp.format(new Date(entry.at * 1000)) });
+				line.createSpan({ text: wakeReason(entry.why) });
+			}
+			if (item) detail.createEl('button', { cls: 'gvkit-wake-open', text: '打开原事项', attr: { type: 'button' } })
+				.addEventListener('click', () => { void this.select(id); });
+		}
 	}
 	private dailyGoalItem(): ArrangeItem | undefined {
 		if (this.store.goalIssue) return undefined;
@@ -1744,6 +1801,7 @@ export class ArrangeView extends ItemView {
 		this.clearMultiForScope();
 		this.previousScope = undefined;
 		this.delegatedOnly = this.directorHome = false;
+		this.showWakeLog = false; this.openWakeItems.clear();
 		const { query, scroll, selected, ...scope } = previous;
 		Object.assign(this, scope); this.searchInput.value = query;
 		this.syncSearch(); this.paintLists();

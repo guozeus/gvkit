@@ -48,7 +48,8 @@ export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';
 `;
 
 test('inline edits persist to Markdown, switch safely, and retain drafts on invalid or failed saves', () => exerciseView(false));
-test('director delegation and scoped navigation in an isolated Vault', () => exerciseView(true));
+for (const desktop of [false,true]) test(`director delegation and scoped navigation in an isolated Vault (desktop=${desktop})`,
+    () => exerciseView(true, false, undefined, false, desktop));
 
 test('item links navigate by identity and desktop width survives reopening', () => exerciseView(false, true));
 
@@ -56,7 +57,7 @@ for (const mobile of [true, false]) test(`header icon choices persist and keep m
 
 test('note hashes stay visible until heading text is entered', () => exerciseView(false, false, undefined, true));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean, hashes = false) {
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean, hashes = false, desktop = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -138,7 +139,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		const store = new ArrangeStore(app);
 		if (headerMobile !== undefined) tabletPlatform.isMobileApp = headerMobile;
 		if (director || itemLinks || headerMobile !== undefined) { await store.load(); await store.initialize(); }
-		if (itemLinks) {
+		if (itemLinks || desktop) {
 			tabletPlatform.isMobileApp = false;
 			Object.assign(app, {
 				loadLocalStorage: (key: string) => JSON.parse(window.localStorage.getItem(key) ?? 'null'),
@@ -268,7 +269,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await store.toggleDevelopmentProject(parent);
 			await store.toggleDevelopmentCompleted(grand);
 			await store.edit(grand, '工程内孙项', '本人原文\n---\n保留', first);
-			const button = () => view.detail.querySelector('.gvkit-arrange-detail-actions .gvkit-delegation');
+			const button = () => view.currentPane.root.querySelector('.gvkit-arrange-detail-actions .gvkit-delegation');
 			const click = async () => {
 				button().click();
 				await view.currentPane?.saving;
@@ -283,10 +284,11 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(button().getAttribute('aria-pressed'), 'false');
 			assert.match(window.notices.at(-1), /保存出错/);
 			await click();
-			assert.equal(window.getComputedStyle(button()).color, '#2563eb');
+			assert.equal(window.getComputedStyle(button()).color, '#fff');
+			assert.equal(window.getComputedStyle(button()).backgroundColor, '#2563eb');
 			const reopened = new ArrangeStore(app); await reopened.load();
 			const saved = reopened.items.find((item: any) => item.id === grand);
-			assert.equal(saved.aiDelegated, true); assert.equal(saved.developmentCompleted, true);
+			assert.equal(saved.aiDelegated, true, 'reopened delegation'); assert.equal(saved.developmentCompleted, true, 'reopened execution');
 			assert.equal(saved.developmentProject, false); assert.equal(saved.completedAt, null);
 			assert.equal(saved.body, '本人原文\n---\n保留');
 			const ids = () => view.mainListItems().map((item: any) => item.id);
@@ -304,6 +306,43 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await vault.process(statusFile, () => statusBefore);
 			await view.refreshDirector();
 			assert.match(view.list.textContent, /办公室主任.*运行正常.*等待我验收/);
+			// This is the real director home. Old snapshots never mean zero wakes.
+			assert.match(view.list.textContent, /唤醒记录暂不可用/);
+			const stamp = Math.floor(Date.now()/1000);
+			const log = [
+				{ id:first, at:stamp-32, round:1, why:'work' },
+				{ id:grand, at:stamp-60, round:1, why:'new' },
+				{ id:grand, at:stamp-20, round:2, why:'result' },
+				{ id:grand, at:stamp-20, round:2, why:'result' },
+				{ id:first, at:stamp-86401, round:2, why:'expired' },
+			];
+			const logSnapshot = (wakes: unknown) => statusBefore.replace('"states":', '"wakes":'+JSON.stringify(wakes)+',"states":');
+			await vault.process(statusFile, () => logSnapshot(log));
+			await view.refreshDirector();
+			const wakeEl = (sel:string) => view.list.querySelector('.gvkit-wakes '+sel);
+			assert.match(wakeEl('.gvkit-wake-total').textContent, /近 24 小时唤醒模型 3 次.*2 项/);
+			assert.equal(wakeEl('.gvkit-wake-item'),null);
+			wakeEl('.gvkit-wake-total').click();
+			assert.equal(wakeEl('.gvkit-wake-item').dataset.wake, grand);
+			wakeEl('.gvkit-wake-item').click();
+			assert.match(wakeEl('.gvkit-wake-detail').textContent, /承办会话交回结果.*新交办/);
+			assert.match(wakeEl('time').textContent,/\d{2}:\d{2}:\d{2}/);
+			await view.refreshDirector();
+			assert.equal(view.list.querySelectorAll('.gvkit-wake-row').length,2);
+			wakeEl('.gvkit-wake-open').click();
+			await new Promise(resolve => setTimeout(resolve,25));
+			assert.equal(view.selected,grand);
+			await view.select(null);
+			wakeEl('.gvkit-wake-total').click();
+			assert.equal(wakeEl('.gvkit-wake-detail'),null);
+			await vault.process(statusFile, () => logSnapshot([{id:grand,round:0}]));
+			await view.refreshDirector();
+			assert.match(view.list.textContent,/唤醒记录暂不可用.*等待我验收/);
+			await vault.process(statusFile, () => logSnapshot([]));
+			await view.refreshDirector();
+			assert.match(view.list.textContent,/近 24 小时未唤醒模型/);
+			await vault.process(statusFile, () => statusBefore);
+			await view.refreshDirector();
 			assert.ok(view.list.querySelector('[data-id="' + grand + '"] .gvkit-delegation'));
 			assert.match(view.list.textContent, /已交办 AI/);
 			await view.select(grand);
@@ -331,7 +370,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await vault.process(file, raw => raw + '\n\n---\n\n【AI 回复】已保存');
 			await view.reload();
 			assert.equal(view.currentPane.body.value, saved.body);
-			assert.match(view.detail.querySelector('.gvkit-director-replies').textContent, /已保存/);
+			assert.match(view.currentPane.root.querySelector('.gvkit-director-replies').textContent, /已保存/);
 			view.currentPane.body.value += '\n本人追加';
 			await vault.process(file, raw => raw.replace('【AI 回复】', '【AI 回复】新进展\n\n【AI 回复】'));
 			await view.currentPane.save();

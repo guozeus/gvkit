@@ -6,7 +6,53 @@ export const stages = {
 	owner: '需要我处理', review: '等待我验收', running: '正在执行', waiting: '等待执行', paused: '已暂停',
 } as const;
 type Stage = keyof typeof stages;
-export type Overview = { checked: number; errors: number; states: Record<string, Stage> };
+export type Wake = { id: string; at: number; round: number; why: string };
+export type Overview = { checked: number; errors: number; states: Record<string, Stage>; wakes?: Wake[] };
+
+const reasons = new Map(Object.entries({
+	new: '新交办，先核对是否已有人在办',
+	check: '再次核对是否已有承办',
+	change: '事项要求有更新',
+	family: '子项有变化，复核整体进度',
+	work: '确认无人承办，开始推进',
+	result: '承办会话交回结果，核实交付',
+	verify: '已报告完成，核验交付依据',
+	review: '收到新输入，核对要求是否改变',
+	handoff: '承办会话请求主任介入',
+	resume: '发现未解决的问题，接续原工作',
+	due: '到了约定的复查时间',
+	incomplete: '回执不完整，核实实际结果',
+	interrupted: '继续上次中断的核对',
+	repeat_check: '未识别交付依据，再次核对进展',
+	repeat_verify: '未识别交付依据，再次复核交付',
+	question: '询问进度后触发核对',
+	additional: '同轮追加意见后再次核对',
+}));
+export function wakeReason(why: string) {
+	return reasons.get(why) ?? '本次原因未记录';
+}
+
+// Keep the overview useful even when an old producer omitted the log or the
+// optional log is damaged. Never display missing data as zero activity.
+export function recentWakes(data: Overview | null | undefined, now = Date.now()) {
+	if (!Array.isArray(data?.wakes)) return null;
+	const seen = new Set<string>();
+	const byId = new Map<string, Wake[]>();
+	for (const w of data.wakes) {
+		if (!w || typeof w.id !== 'string' || !w.id || !Number.isSafeInteger(w.at) || w.at <= 0 ||
+			!Number.isSafeInteger(w.round) || w.round < 1 || typeof w.why !== 'string') return null;
+		const age = now - w.at * 1000;
+		const key = w.id + '/' + w.round;
+		if (age < 0 || age >= 86400000 || seen.has(key)) continue;
+		seen.add(key);
+		if (!byId.has(w.id)) byId.set(w.id, []);
+		byId.get(w.id)!.push(w);
+	}
+	const groups = Array.from(byId, ([id, rows]) => ({ id, rows: rows.sort((a,b) => b.at-a.at || b.round-a.round) }));
+	groups.sort((a,b) => b.rows.length-a.rows.length || b.rows[0]!.at-a.rows[0]!.at);
+	return { total: seen.size, groups };
+}
+
 export async function readOverview(app: App): Promise<Overview | null> {
 	const file = app.vault.getFileByPath(STATUS_PATH);
 	if (!file) return null;
