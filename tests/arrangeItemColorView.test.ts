@@ -33,7 +33,11 @@ export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';
 test('Arrange color editing keeps plain title semantics across list, search and copy', () => exerciseView(false));
 test('Arrange detail reconciles synced notes and protects conflicting drafts', () => exerciseView(true));
 
-async function exerciseView(sync: boolean) {
+for (const mobile of [false, true]) {
+	test(`Arrange note focus keeps the bottom of detail and list stable (${mobile ? 'mobile' : 'desktop'})`, () => exerciseView(false, mobile));
+}
+
+async function exerciseView(sync: boolean, focusMobile?: boolean) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-item-color-view-'));
 	const window = new Window();
 	const keys = ['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'];
@@ -76,6 +80,7 @@ async function exerciseView(sync: boolean) {
 			plugin.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
 		const { undo, ArrangeView, ArrangeStore, TFile, TFolder, Platform, defaultArrangeState, V2_ACTIVATION, encodeV2 } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		if (focusMobile !== undefined) Platform.isMobileApp = focusMobile;
 		const files = new Map<string, any>();
 		for (const path of ['安排/待执行', '安排/已完成', '安排/历史', 'settings/gvkit']) files.set(path, new TFolder());
 		const disk = (path: string) => join(dir, encodeURIComponent(path));
@@ -103,6 +108,47 @@ async function exerciseView(sync: boolean) {
 		host.innerHTML = '<div class="view-header"><div class="view-header-title-container"><div class="view-header-title">Arrange</div></div></div>';
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+
+		if (focusMobile !== undefined) {
+			const source = '正文行\n'.repeat(80) + '末行';
+			await store.edit(id, coloredTitle, source, null);
+			await view.select(id);
+			const pane = view.currentPane, editor = pane.body.editor, input = view.input;
+			// happy-dom has no flex layout. Model the browser clamping bottom scroll
+			// offsets when a forced layout temporarily gives the panes more space.
+			input.parentElement.style.paddingBottom = '0px';
+			input.style.height = '72px';
+			input.value = '草稿一\n草稿二';
+			const composer = input.parentElement;
+			const originalStyle = window.getComputedStyle.bind(window);
+			window.getComputedStyle = (el: any) => el === composer
+				? ({ height: '72px' } as any) : originalStyle(el);
+			pane.scroll.scrollTop = 800;
+			view.list.scrollTop = 400;
+			Object.defineProperty(input, 'scrollHeight', { get() {
+				const reserved = parseFloat(composer.style.height || input.style.height);
+				const extra = Math.max(0, 72 - Math.max(24, reserved));
+				pane.scroll.scrollTop = Math.min(pane.scroll.scrollTop, 800 - extra);
+				view.list.scrollTop = Math.min(view.list.scrollTop, 400 - extra);
+				return 72;
+			} });
+			editor.contentDOM.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+			editor.contentDOM.focus();
+			editor.dispatch({ selection: { anchor: source.length - 1 }, userEvent: 'select.pointer' });
+			editor.contentDOM.click();
+			await new Promise(resolve => window.requestAnimationFrame(resolve));
+			const offsets = () => [pane.scroll.scrollTop, view.list.scrollTop];
+			assert.deepEqual(offsets(), [800, 400], 'first focus must not move either pane');
+			assert.equal(editor.state.selection.main.head, source.length - 1);
+			editor.dispatch({ selection: { anchor: source.length, head: source.length - 2 } });
+			await view.reload('vault_change');
+			assert.deepEqual(offsets(), [800, 400], 'unchanged sync must not move either pane');
+			assert.equal(editor.hasFocus, true);
+			assert.equal(editor.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to), '末行');
+			assert.equal(input.value, '草稿一\n草稿二');
+			assert.equal(composer.style.height, '');
+			return;
+		}
 
 		if (sync) {
 			const current = () => store.items.find((item: any) => item.id === id);

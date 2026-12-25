@@ -1018,6 +1018,7 @@ export class ArrangeView extends ItemView {
 		// iOS can keep visualViewport unchanged while Obsidian first adds a CSS
 		// keyboard inset, then shrinks the host. Reserve only the remaining overlap.
 		let restingHeight = ownerWindow.innerHeight;
+		let composerWidth = this.input.offsetWidth;
 		const fit = () => {
 			const ownerWindow = root.ownerDocument.defaultView ?? window;
 			const viewport = ownerWindow.visualViewport;
@@ -1029,7 +1030,12 @@ export class ArrangeView extends ItemView {
 			// Span host insets for the input and panel, retaining the list's original inset.
 			composer.style.marginLeft = `-${css.paddingLeft}`;
 			composer.style.marginRight = `-${css.paddingRight}`;
-			this.updateComposer();
+			// Focusing a note doesn't rewrap the draft or require a list update.
+			const width = this.input.offsetWidth;
+			if (width !== composerWidth) {
+				composerWidth = width;
+				this.updateComposer();
+			}
 			if (Platform.isMobileApp) {
 				this.area.style.marginLeft = `-${css.paddingLeft}`; this.area.style.marginRight = `-${css.paddingRight}`;
 				this.list.style.paddingLeft = css.paddingLeft; this.list.style.paddingRight = css.paddingRight;
@@ -1322,9 +1328,14 @@ export class ArrangeView extends ItemView {
 		const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
 		const minimum = line + padding;
 		const maximum = line * (this.store.state.composerMaxRows ?? 6) + padding;
+		// Keep the flex slot occupied during the forced layout, including Vault
+		// refreshes. Otherwise both scrollers can lose their bottom position.
+		const composer = this.input.parentElement!;
+		composer.style.height = window.getComputedStyle(composer).height;
 		this.input.style.height = '0';
 		const height = Math.min(maximum, Math.max(minimum, this.input.scrollHeight));
 		this.input.style.height = `${height}px`;
+		composer.style.height = '';
 		this.input.style.overflowY = this.input.scrollHeight > height ? 'auto' : 'hidden';
 		// Keep the mobile panel's visible height while its bottom follows the composer.
 		this.contentEl.style.setProperty('--gvkit-arrange-composer-growth', `${Math.max(0, height - minimum)}px`);
