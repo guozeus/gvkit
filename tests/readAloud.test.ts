@@ -248,3 +248,40 @@ test('unready embed gives honest notice; unresolved syntax can never become spok
 		assert.equal(spokenMarkdown('前![[daily#^abc123]]后'), '前后');
 	} finally { h.cleanup(); }
 });
+
+test('only a body tap enables the live cursor, scoped to the current file', () => {
+	const source = '第一行\n第二行末尾';
+	const h = harness(source);
+	try {
+		let ch = 1;
+		Object.assign(h.view, { getMode: () => 'source', editor: {
+			getCursor: () => ({ line: 1, ch }), posToOffset: (pos: {ch: number}) => 4 + pos.ch,
+			getValue: () => source,
+		} });
+		const body = h.win.document.createElement('div');
+		body.className = 'cm-content';
+		h.button.parentElement!.append(body);
+		h.click();
+		assert.equal(h.spoken[0]!.text, source);
+		h.click();
+		body.click();
+		ch = 3;
+		h.reader.refresh();
+		h.click();
+		assert.equal(h.startedDuringClick, true);
+		assert.equal(h.spoken[1]!.text, '末尾');
+		const snapshot = h.reader.resumeSnapshot();
+		h.click();
+		ch = 5;
+		h.click();
+		assert.equal(h.spoken.length, 2);
+		assert.match(h.notices.at(-1)!, /光标后/);
+		h.reader.resumeFrom(snapshot);
+		assert.equal(h.spoken[2]!.text, '末尾');
+		h.click();
+		Object.assign(h.view, { file: { path: '另一篇.md', extension: 'md' } });
+		h.reader.refresh();
+		h.click();
+		assert.equal(h.spoken[3]!.text, source);
+	} finally { h.cleanup(); }
+});

@@ -61,7 +61,7 @@ export interface ReadAloudText {
 
 export interface ReadAloudHost {
 	prepareText?(view: MarkdownView): void;
-	getText?(view: MarkdownView): ReadAloudText;
+	getText?(view: MarkdownView, source: string): ReadAloudText;
 	getPreferences?(): ReadAloudPreferences;
 	getLeaves(): WorkspaceLeaf[];
 	getActiveView(): MarkdownView | null;
@@ -69,9 +69,10 @@ export interface ReadAloudHost {
 	notify(message: string): void;
 }
 
-interface Entry { leaf: WorkspaceLeaf; view: MarkdownView; button: HTMLElement }
-export interface ReadAloudResume { leaf: WorkspaceLeaf; path: string; chunk: number }
+interface Entry { leaf: WorkspaceLeaf; view: MarkdownView; button: HTMLElement; clickedFile: MarkdownView["file"]; remove: () => void }
+export interface ReadAloudResume { leaf: WorkspaceLeaf; path: string; chunk: number; offset?: number }
 interface Playback {
+	offset: number;
 	chunk: number;
 	entry: Entry;
 	file: MarkdownView['file'];
@@ -94,7 +95,7 @@ export class DocumentReadAloud {
 		for (const [leaf, entry] of this.entries) {
 			if (!leaves.includes(leaf) || leaf.view !== entry.view || !entry.view.file || entry.view.file.extension !== 'md') {
 				if (this.playback?.entry === entry) this.stop();
-				entry.button.remove();
+				entry.remove();
 				this.entries.delete(leaf);
 			}
 		}
@@ -104,16 +105,31 @@ export class DocumentReadAloud {
 			const view = leaf.view as MarkdownView;
 			if (view.getViewType() !== 'markdown' || view.file?.extension !== 'md') continue;
 			this.host.prepareText?.(view);
-			if (this.entries.has(leaf)) continue;
+			const existing = this.entries.get(leaf);
+			if (existing) {
+				if (existing.clickedFile !== view.file || view.getMode() !== 'source') existing.clickedFile = null;
+				continue;
+			}
 			const button = view.addAction('volume-2', '朗读当前文档', () => this.toggle(leaf));
 			button.classList.add('gvkit-read-aloud');
 			button.setAttribute('aria-pressed', 'false');
-			this.entries.set(leaf, { leaf, view, button });
+			// A restored editor cursor alone does not mean the user tapped this note.
+			const onClick = (event: MouseEvent) => {
+				if ((event.target as Element)?.closest?.('.cm-content') && view.getMode() === 'source') {
+					entry.clickedFile = view.file;
+				}
+			};
+			const entry: Entry = { leaf, view, button, clickedFile: null, remove() {
+				view.containerEl.removeEventListener('click', onClick, true);
+				button.remove();
+			} };
+			view.containerEl.addEventListener('click', onClick, true);
+			this.entries.set(leaf, entry);
 		}
 	}
 
 	/** Deliberately synchronous: iOS must receive speak() inside the user's tap. */
-	toggle(leaf: WorkspaceLeaf, fromChunk = 0): void {
+	toggle(leaf: WorkspaceLeaf, fromChunk = 0, resumeOffset?: number): void {
 		if (this.disposed) return;
 		if (this.playback) { this.stop(); return; }
 		const entry = this.entries.get(leaf);
@@ -123,17 +139,21 @@ export class DocumentReadAloud {
 		const synth = win?.speechSynthesis;
 		if (!synth || !Utterance) { this.host.notify('当前设备未提供朗读能力。'); return; }
 		try {
-			// getViewData includes current editor changes and works in reading mode.
-			const resolved = this.host.getText?.(entry.view);
+			const { view } = entry;
+			const useCursor = entry.clickedFile === view.file && view.getMode() === 'source';
+			const offset = resumeOffset ?? (useCursor ? view.editor.posToOffset(view.editor.getCursor()) : 0);
+			// Slice before expanding embeds, whose lengths differ from their Markdown references.
+			const source = (offset && view.getMode() === 'source' ? view.editor.getValue() : view.getViewData()).slice(offset);
+			const resolved = this.host.getText?.(view, source);
 			if (resolved?.preparing) { this.host.notify('正在载入嵌入正文，请稍后再点朗读。'); return; }
 			if (resolved?.missing) this.host.notify('有 ' + resolved.missing + ' 处嵌入未找到正文，将读出缺失提示。');
-			const text = spokenMarkdown(resolved?.text ?? entry.view.getViewData());
+			const text = spokenMarkdown(resolved?.text ?? source);
 			const chunks = speechChunks(text);
 			const remaining = resolved?.remaining;
-			if (!chunks.length && !remaining) { this.host.notify('当前文档没有可朗读的正文。'); return; }
+			if (!chunks.length && !remaining) { this.host.notify(offset ? '光标后没有可朗读的正文。' : '当前文档没有可朗读的正文。'); return; }
 			const preferences = this.host.getPreferences?.() ?? { voiceURI: '', rate: 1, pitch: 1 };
 			const voice = preferences.voiceURI ? synth.getVoices().find(value => value.voiceURI === preferences.voiceURI) : undefined;
-			const playback: Playback = { entry, file: entry.view.file, synth, utterance: null, timer: null, chunk: fromChunk };
+			const playback: Playback = { offset, entry, file: entry.view.file, synth, utterance: null, timer: null, chunk: fromChunk };
 			this.playback = playback;
 			synth.cancel();
 			this.label(entry, '正在启动朗读，点击停止', true);
@@ -187,12 +207,12 @@ export class DocumentReadAloud {
 	/** Transient, same-process handoff only; iOS may require a fresh tap for speech. */
 	resumeSnapshot(): ReadAloudResume | null {
 		const p = this.playback;
-		return p?.file ? {leaf:p.entry.leaf,path:p.file.path,chunk:p.chunk} : null;
+		return p?.file ? {leaf:p.entry.leaf,path:p.file.path,chunk:p.chunk,offset:p.offset} : null;
 	}
 	resumeFrom(snapshot: ReadAloudResume): void {
 		this.refresh();
 		const entry = this.entries.get(snapshot.leaf);
-		if (entry?.view.file?.path === snapshot.path) this.toggle(snapshot.leaf, snapshot.chunk);
+		if (entry?.view.file?.path === snapshot.path) this.toggle(snapshot.leaf, snapshot.chunk, snapshot.offset ?? 0);
 	}
 	stop(): void {
 		const playback = this.playback;
@@ -208,7 +228,7 @@ export class DocumentReadAloud {
 	destroy(): void {
 		this.disposed = true;
 		this.stop();
-		for (const entry of this.entries.values()) entry.button.remove();
+		for (const entry of this.entries.values()) entry.remove();
 		this.entries.clear();
 	}
 
