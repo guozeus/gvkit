@@ -871,20 +871,18 @@ export class ArrangeView extends ItemView {
 		if (historyHost) this.bindDetailHistory(historyHost);
 		if (titleSlot && hostHeader) {
 			const syncHeader = () => {
-				const active = !this.closed && this.app.workspace.getActiveViewOfType(ArrangeView) === this;
-				const visible = hostHeader.getBoundingClientRect().height > 0;
-				// The reward bar fills spare space; use its text width, not its
-				// stretched width, when deciding whether the native slot fits.
-				const needed = Array.from(header.children).reduce((sum, child) => {
-					if (child === history) return sum;
-					const text = child.querySelector<HTMLElement>('.gvkit-reward-bar-text');
-					return sum + (text ? Math.max(44, text.scrollWidth + 2) : child.getBoundingClientRect().width);
-				}, 0) + (Platform.isMobileApp ? this.store.state.mobileHeaderGap + 10 : 0);
-				// Mobile tablet title bars may be hidden without losing their height.
-				// Keep the existing controls in Arrange's content instead of that host.
-				const usable = active && !Platform.isTablet && visible;
-				const fits = usable && titleSlot.clientWidth >= needed + (history ? 152 : 0);
+				// Every visible desktop leaf owns one row, including inactive split panes.
+				// Only mobile needs to measure room for the title and history buttons.
+				const visible = !this.closed && hostHeader.getBoundingClientRect().height > 0;
+				let fits = visible;
 				if (history) {
+					const usable = visible && !Platform.isTablet && this.app.workspace.getActiveViewOfType(ArrangeView) === this;
+					const needed = Array.from(header.children).reduce((sum, child) => {
+						if (child === history) return sum;
+						const text = child.querySelector<HTMLElement>('.gvkit-reward-bar-text');
+						return sum + (text ? Math.max(44, text.scrollWidth + 2) : child.getBoundingClientRect().width);
+					}, 0) + this.store.state.mobileHeaderGap + 10;
+					fits = usable && titleSlot.clientWidth >= needed + 152;
 					// Leave space for the native title and the two 36px arrows.
 					const inTitle = usable && titleSlot.clientWidth >= 152;
 					titleSlot.classList.toggle('gvkit-history-title', inTitle);
@@ -901,13 +899,14 @@ export class ArrangeView extends ItemView {
 				history?.remove();
 				root.prepend(header);
 			};
-			this.registerEvent(this.app.workspace.on('active-leaf-change', syncHeader));
+			if (history) this.registerEvent(this.app.workspace.on('active-leaf-change', syncHeader));
 			this.registerEvent(this.app.workspace.on('layout-change', syncHeader));
-			// The native slot can be much narrower than the window (navigation,
-			// view actions, split panes). Keep all controls in the existing local
-			// bar when that slot cannot fit them, instead of covering host actions.
 			const headerSize = new ResizeObserver(syncHeader);
-			for (const el of [titleSlot, root, this.headline, this.hierarchyButton, this.searchButton, this.settingsButton, header.querySelector('.gvkit-reward-top')!]) headerSize.observe(el);
+			if (!history) headerSize.observe(hostHeader);
+			headerSize.observe(titleSlot);
+			if (history) {
+				for (const el of [root, this.headline, this.hierarchyButton, this.searchButton, this.settingsButton, header.querySelector('.gvkit-reward-top')!]) headerSize.observe(el);
+			}
 			this.register(() => headerSize.disconnect());
 			this.register(() => this.restoreHeader?.());
 			syncHeader();

@@ -119,6 +119,10 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 }
 .gvkit-arrange button { touch-action: manipulation; }
 .gvkit-arrange-header { display: flex; align-items: center; flex: 0 0 auto; gap: 0; padding: 0 4px; border-bottom: 1px solid var(--background-modifier-border); container-type: inline-size; }
+/* Keep native navigation and actions outside the scrollable desktop toolbar. */
+.gvkit-arrange-header:not(.gvkit-arrange-header-mobile) {
+ flex-wrap: nowrap; height: 40px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+}
 .gvkit-arrange-host-title:not(.gvkit-history-title) > :not(.gvkit-arrange-header) { display: none; }
 .view-header-title-container.gvkit-history-title { display:flex; align-items:center; justify-content:flex-start; text-align:left; }
 .gvkit-history-title .view-header-title { flex:1 1 auto; min-width:0; text-align:left; justify-content:flex-start; }

@@ -37,7 +37,9 @@ for (const mobile of [false, true]) {
 	test(`Arrange note focus keeps the bottom of detail and list stable (${mobile ? 'mobile' : 'desktop'})`, () => exerciseView(false, mobile));
 }
 
-async function exerciseView(sync: boolean, focusMobile?: boolean) {
+test('desktop split leaves keep one toolbar when either note takes focus', () => exerciseView(false, 'split'));
+
+async function exerciseView(sync: boolean, focusMobile?: boolean | 'split') {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-item-color-view-'));
 	const window = new Window();
 	const keys = ['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'];
@@ -80,7 +82,7 @@ async function exerciseView(sync: boolean, focusMobile?: boolean) {
 			plugin.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
 		const { undo, ArrangeView, ArrangeStore, TFile, TFolder, Platform, defaultArrangeState, V2_ACTIVATION, encodeV2 } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
-		if (focusMobile !== undefined) Platform.isMobileApp = focusMobile;
+		if (focusMobile !== undefined) Platform.isMobileApp = focusMobile === true;
 		const files = new Map<string, any>();
 		for (const path of ['安排/待执行', '安排/已完成', '安排/历史', 'settings/gvkit']) files.set(path, new TFolder());
 		const disk = (path: string) => join(dir, encodeURIComponent(path));
@@ -104,6 +106,98 @@ async function exerciseView(sync: boolean, focusMobile?: boolean) {
 		const coloredTitle = '~={gv-blue}标色=~标题';
 		const coloredBody = '~={gv-bg-purple}附注=bg~内容';
 		await store.edit(id, coloredTitle, coloredBody, null);
+		if (focusMobile === 'split') {
+			await store.configure({ showParentDetailPane: true });
+			const style = document.createElement('style');
+			style.textContent = await readFile('styles.css', 'utf8');
+			document.head.append(style);
+			const events = new window.EventTarget();
+			let active: any;
+			Object.assign(app.workspace, {
+				getActiveViewOfType: () => active,
+				on(name: string, fn: () => void) {
+					events.addEventListener(name, fn);
+					return { off: () => events.removeEventListener(name, fn) };
+				},
+			});
+			const resize = new Map<any, () => void>();
+			globalThis.ResizeObserver = class extends window.ResizeObserver {
+				notify: any;
+				constructor(notify: any) { super(notify); this.notify = notify; }
+				observe(el: any) { resize.set(el, this.notify); }
+			} as any;
+			const open = async (parent: string) => {
+				const child = await store.create('子事项', parent);
+				await store.edit(child, '子事项', '一段附注', parent);
+				const host = document.body.appendChild(document.createElement('div'));
+				host.innerHTML = '<div class="view-header"><div class="view-header-nav-buttons"><button><i class="lucide-arrow-left"></i></button><button><i class="lucide-arrow-right"></i></button></div>'
+					+ '<div class="view-header-title-container"><div class="view-header-title">自御安排</div></div><div class="view-actions"><button>更多</button></div></div><main></main>';
+				const native = host.querySelector<HTMLElement>('.view-header')!, slot = host.querySelector('.view-header-title-container')!;
+				const root = host.querySelector('main')!, size = { width: 1300, height: 40 };
+				native.getBoundingClientRect = () => size as DOMRect;
+				root.getBoundingClientRect = () => ({ width: 1640, height: 2000 } as DOMRect);
+				Object.defineProperty(slot, 'clientWidth', { get: () => size.width });
+				const leaf = new ArrangeView({ app, contentEl: root, containerEl: host, leaf: app.workspace }, store);
+				active ??= leaf;
+				await leaf.onOpen();
+				await leaf.select(parent);
+				await leaf.select(child);
+				const bar = host.querySelector('.gvkit-arrange-header')!;
+				const editor = leaf.currentPane.body.editor;
+				editor.dispatch({ selection: { anchor: 1, head: 3 } });
+				leaf.parentPane.scroll.scrollTop = 72;
+				leaf.currentPane.scroll.scrollTop = 110;
+				leaf.list.scrollTop = 32;
+				return { host, root, native, slot, size, leaf, child, parent, bar, editor };
+			};
+			const leaves = [await open(id), await open(await store.create('另一父项', null))];
+			const rows = () => leaves.map(({ size, root }) => Number(size.height > 0) + root.querySelectorAll('.gvkit-arrange-header').length);
+			const focus = async (index: number) => {
+				const { editor, leaf } = leaves[index];
+				editor.contentDOM.focus();
+				editor.contentDOM.click();
+				active = leaf;
+				events.dispatchEvent(new window.Event('active-leaf-change'));
+				await leaf.reloadTask;
+				return rows();
+			};
+			try {
+				assert.deepEqual([rows(), await focus(1), await focus(0)], [[1, 1], [1, 1], [1, 1]]);
+				for (const { host, native, slot, size, root, bar, leaf, editor, parent, child } of leaves) {
+					assert.equal(host.querySelectorAll('.gvkit-arrange-header').length, 1);
+					assert.equal(window.getComputedStyle(slot.querySelector('.view-header-title') as any).display, 'none');
+					assert.equal(host.querySelectorAll('.view-header-nav-buttons button, .view-actions button').length, 3);
+					const css = window.getComputedStyle(bar as any);
+					assert.deepEqual([css.flexWrap, css.overflowX, css.height], ['nowrap', 'auto', '40px']);
+					assert.ok(bar.querySelector('.gvkit-reward-bar'));
+					assert.ok(bar.querySelector('[aria-label="安排更多"]'));
+					assert.deepEqual([leaf.parentPane.itemId, leaf.currentPane.itemId], [parent, child]);
+					assert.deepEqual([leaf.parentPane.scroll.scrollTop, leaf.currentPane.scroll.scrollTop, leaf.list.scrollTop], [72, 110, 32]);
+					assert.equal(leaf.currentPane.body.editor === editor, true);
+					assert.deepEqual([editor.state.selection.main.from, editor.state.selection.main.to], [1, 3]);
+					for (const width of [341, 339, 32, 1300]) {
+						size.width = width;
+						resize.get(slot)!();
+						assert.equal(slot.contains(bar), true);
+						assert.deepEqual(rows(), [1, 1]);
+						if (width === 32) assert.deepEqual(await focus(active === leaves[0].leaf ? 1 : 0), [1, 1]);
+					}
+					size.height = 0;
+					events.dispatchEvent(new window.Event('layout-change'));
+					assert.equal(root.firstElementChild === bar, true);
+					assert.deepEqual(await focus(1), [1, 1]);
+					size.height = 40;
+					resize.get(native)!();
+					assert.equal(slot.contains(bar), true);
+				}
+			} finally {
+				for (const { leaf } of leaves) {
+					await leaf.onClose();
+					leaf.disposers.forEach((dispose: () => void) => dispose());
+				}
+			}
+			return;
+		}
 		const host = window.document.createElement('div'); window.document.body.append(host);
 		host.innerHTML = '<div class="view-header"><div class="view-header-title-container"><div class="view-header-title">Arrange</div></div></div>';
 		const root = window.document.createElement('main'); host.append(root);
