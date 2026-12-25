@@ -68,12 +68,14 @@ test('one header status follows any active view, refreshes on host and foregroun
  };
  try {
   let opens = 0;
-  registerSyncStatus(plugin, async () => { opens++; }); ready();
+  registerSyncStatus(plugin, async () => { opens++; Object.assign(active.view, { isDirectorOpen: opens % 2 === 1 }); }); ready();
   const button = doc.querySelector<HTMLButtonElement>('.gvkit-sync-status')!;
   const director = doc.querySelector<HTMLButtonElement>('.gvkit-director-entry')!;
   assert.equal(button.nextElementSibling, director);
   assert.equal(director.nextElementSibling?.textContent, 'More');
+  assert.equal(director.getAttribute('aria-pressed'), 'false');
   director.click(); director.click(); await Promise.resolve();
+  assert.equal(director.getAttribute('aria-pressed'), 'true');
   assert.equal(opens, 1); assert.equal(clicks, 0);
   assert.equal(button.dataset.state, 'synced'); assert.match(button.textContent!, /已同步/);
   assert.equal(first.view.containerEl.contains(button), true); button.click(); assert.equal(clicks, 1);
@@ -83,6 +85,12 @@ test('one header status follows any active view, refreshes on host and foregroun
   delete host.syncStatus; doc.dispatchEvent(new win.Event('visibilitychange')); assert.equal(button.dataset.state, 'synced');
   active = second; workspace.emit('active-leaf-change'); workspace.emit('layout-change');
   assert.equal(second.view.containerEl.contains(director), true);
+  assert.equal(director.getAttribute('aria-pressed'), 'false');
+  active = first; workspace.emit('active-leaf-change');
+  assert.equal(director.getAttribute('aria-pressed'), 'true');
+  director.click(); await Promise.resolve();
+  assert.equal(director.getAttribute('aria-pressed'), 'false');
+  active = second; workspace.emit('active-leaf-change');
   assert.equal(button.nextElementSibling, director);
   assert.equal(doc.querySelectorAll('.gvkit-director-entry').length, 1);
   assert.equal(second.view.containerEl.contains(button), true); assert.equal(doc.querySelectorAll('.gvkit-sync-status').length, 1);

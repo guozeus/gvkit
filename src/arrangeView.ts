@@ -1,4 +1,5 @@
-import { STATUS_PATH, checkLabel, readOverview, recentWakes, wakeReason, stages, stageOf, type Overview } from './directorStatus';
+import { syncDirectorSelection } from './syncStatus';
+import { STATUS_PATH, WAKE_PATH, checkLabel, readOverview, readWakeLog, recentWakes, wakeReason, stages, stageOf, stale, type Overview, type WakeLog } from './directorStatus';
 import { V2_ROOT } from './arrangeV2';
 import { repeatLabel, type RepeatRule } from './arrangeRepeat';
 import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from './arrangeDatePicker';
@@ -601,10 +602,15 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 		'gvkit-arrange-active', Platform.isMobileApp && plugin.app.workspace.getActiveViewOfType(ArrangeView) !== null,
 	);
 	const open = async (director = false, itemId?: string) => {
+		const active = plugin.app.workspace.getMostRecentLeaf();
+		if (director && active?.view instanceof ArrangeView) {
+			await active.view.toggleDirector();
+			return;
+		}
 		const leaf = plugin.app.workspace.getLeavesOfType(ARRANGE_VIEW)[0] ?? plugin.app.workspace.getLeaf('tab');
 		await leaf.setViewState({ type: ARRANGE_VIEW, active: true });
 		await plugin.app.workspace.revealLeaf(leaf);
-		if (director && leaf.view instanceof ArrangeView) await leaf.view.openDirector();
+		if (director && leaf.view instanceof ArrangeView && !leaf.view.isDirectorOpen) await leaf.view.openDirector();
 		if (itemId && leaf.view instanceof ArrangeView) leaf.view.openItemLink(itemId);
 		if (Platform.isMobileApp) syncChrome();
 	};
@@ -630,7 +636,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 		.map(leaf => leaf.view).filter((view): view is ArrangeView => view instanceof ArrangeView);
 	return {
 		store,
-		openDirector: () => open(true),
+		toggleDirector: () => open(true),
 		captureForUpdate: () => views().forEach(view => view.captureForUpdate()),
 		cancelUpdate: () => views().forEach(view => view.cancelUpdate()),
 	};
@@ -660,23 +666,49 @@ export class ArrangeView extends ItemView {
 	private hierarchyFilter: 'all' | 'roots' | 'leaves' = 'all';
 	private delegatedOnly = false;
 	private directorHome = false;
+	private directorBar!: HTMLElement;
+	get isDirectorOpen(): boolean { return this.directorHome && this.delegatedOnly && !this.closed; }
+	async toggleDirector(): Promise<void> {
+		if (this.isDirectorOpen) await this.closeDirector();
+		else await this.openDirector();
+	}
 	private showWakeLog = false;
 	private openWakeItems = new Set<string>();
 	private snapshot: Overview | null | undefined = null;
 	private snapshotRequest = 0;
+	private lastWakeLog?: WakeLog;
+	private readingDirector = false;
 	private async refreshDirector(): Promise<void> {
 		const token = ++this.snapshotRequest;
+		this.readingDirector = true;
 		let data: Overview | null | undefined;
 		try { data = await readOverview(this.app); }
 		catch (error) { console.warn('读取主任状态出错', error); }
-		if (token !== this.snapshotRequest || !this.directorHome || this.closed) return;
+		if (token !== this.snapshotRequest || !this.isDirectorOpen) return;
+		const current = recentWakes(data);
+		let backup: WakeLog | null = null;
+		if (!data || stale(data) || !current || current.partial) {
+			try { backup = await readWakeLog(this.app); }
+			catch (error) { console.warn('读取独立唤醒明细出错', error); }
+		}
+		if (token !== this.snapshotRequest || !this.isDirectorOpen) return;
+		this.readingDirector = false;
+		// Never add the projections together. A fresh, complete overview wins,
+		// including a confirmed empty log after all rounds expire.
+		if (current && !current.partial && data?.wakes && (!stale(data) || data.checked >= (this.lastWakeLog?.updated ?? 0))) {
+			this.lastWakeLog = { updated: data.checked, wakes: data.wakes };
+		}
+		const fallback = recentWakes(backup);
+		if (backup && fallback && !fallback.partial && backup.updated >= (this.lastWakeLog?.updated ?? 0)) {
+			this.lastWakeLog = backup;
+		}
 		this.snapshot = data;
 		this.paintLists();
 	}
 	private projectsOnly = false;
 	private previousScope?: {
 		filter: 'all' | 'today' | 'overdue'; hierarchyFilter: 'all' | 'roots' | 'leaves';
-		projectsOnly: boolean; searchOpen: boolean; query: string; scroll: number; selected: string | null;
+		projectsOnly: boolean; searchOpen: boolean; searchDate: { day: string; grain: DateGrain } | null; query: string; scroll: number; selected: string | null;
 	};
 	private settingsButton!: HTMLButtonElement;
 	private hierarchyButton!: HTMLButtonElement;
@@ -941,6 +973,13 @@ export class ArrangeView extends ItemView {
 		});
 		iconButton(this.searchBar, '关闭搜索', 'x', () => this.toggleSearch());
 		this.dateBar = root.createDiv('gvkit-arrange-date-filter'); this.dateBar.hidden = true;
+		// Keep the exit outside the scrolling list, including when a detail covers it.
+		this.directorBar = root.createDiv('gvkit-director-bar');
+		this.directorBar.hidden = true;
+		this.directorBar.createEl('strong', { text: '办公室主任' });
+		this.directorBar.createSpan({ text: '已交办 AI' });
+		const exit = this.directorBar.createEl('button', { text: '关闭', attr: { type: 'button', 'aria-label': '关闭办公室主任' } });
+		exit.onclick = () => { void this.closeDirector(); };
 		this.area = root.createDiv('gvkit-arrange-area');
 		this.list = this.area.createDiv('gvkit-arrange-list');
 		this.list.setAttribute('aria-label', '事项列表');
@@ -1007,7 +1046,7 @@ export class ArrangeView extends ItemView {
 		};
 		for (const name of ['create', 'modify', 'delete', 'rename'] as const) {
 			this.registerEvent(this.app.vault.on(name as 'modify', file => {
-				if (file.path === STATUS_PATH && this.directorHome) void this.refreshDirector();
+				if ((file.path === STATUS_PATH || file.path === WAKE_PATH) && this.isDirectorOpen) void this.refreshDirector();
 				if (file.path.startsWith(V2_ROOT + '/')) this.store.v2.invalidate(file.path);
 				if (file.path.startsWith('安排/') || file.path === ARRANGE_STATE_PATH || file.path.startsWith(V2_ROOT + '/')) refresh();
 			}));
@@ -1017,8 +1056,12 @@ export class ArrangeView extends ItemView {
 		}));
 		this.registerInterval(window.setInterval(() => {
 			if (this.today !== dayKey(new Date(), this.store.state.timezone)) { if (!this.busy) void this.reload('day_tick'); }
+			else if (this.isDirectorOpen && this.isDisplayed()) void this.refreshDirector();
 			else this.paintLists();
 		}, 60_000));
+		this.registerDomEvent(ownerWindow, 'focus', () => {
+			if (this.isDirectorOpen && !root.ownerDocument.hidden) void this.refreshDirector();
+		});
 		this.registerDomEvent(root.ownerDocument, 'visibilitychange', () => { if (root.ownerDocument.hidden) void this.saveAllPanes(); else void this.reload('visibility'); });
 		// iOS can keep visualViewport unchanged while Obsidian first adds a CSS
 		// keyboard inset, then shrinks the host. Reserve only the remaining overlap.
@@ -1116,6 +1159,7 @@ export class ArrangeView extends ItemView {
 		const leaf = this.leaf as ReloadLeaf;
 		if (leaf?.gvkitResumeArrange) {
 			await leaf.gvkitResumeArrange(this);
+			if (this.isDirectorOpen) void this.refreshDirector();
 			delete leaf.gvkitResumeArrange;
 		}
 		let shown = this.isDisplayed(), active = this.app.workspace.getActiveViewOfType(ArrangeView) === this;
@@ -1143,6 +1187,7 @@ export class ArrangeView extends ItemView {
 			if (!(await this.saveAllPanes())) return;
 		}
 		this.closed = true;
+		syncDirectorSelection(this);
 		if (this.caretFrame !== null) this.contentEl.ownerDocument.defaultView?.cancelAnimationFrame(this.caretFrame);
 		this.caretFrame = null;
 		this.tips.destroy();
@@ -1232,6 +1277,7 @@ export class ArrangeView extends ItemView {
 		return !this.closed && !this.contentEl.ownerDocument.hidden && bounds.width > 0 && bounds.height > 0;
 	}
 	private reload(trigger = 'view_reload'): Promise<void> {
+		if (this.isDirectorOpen && (trigger === 'visibility' || trigger === 'view_enter')) void this.refreshDirector();
 		if (this.reloadTask) {
 			if (trigger === 'vault_change') this.pendingReload = trigger;
 			return this.reloadTask;
@@ -1565,6 +1611,8 @@ export class ArrangeView extends ItemView {
 	}
 	private paintLists(): void {
 		if (!this.headline || this.closed) return;
+		this.directorBar.hidden = !this.isDirectorOpen;
+		syncDirectorSelection(this);
 		this.cancelReorder?.();
 		const facts = this.store.facts();
 		if (!this.store.goalIssue && this.store.state.dailyGoal && this.store.state.dailyGoal.day < facts.day) {
@@ -1615,15 +1663,14 @@ export class ArrangeView extends ItemView {
 		const scoped = this.delegatedOnly || this.projectsOnly;
 		const overview = this.delegatedOnly && this.directorHome && !this.choosingParent;
 		const goal = scoped ? undefined : this.dailyGoalItem();
-		if (!this.choosingParent && scoped) {
+		if (!this.choosingParent && scoped && !overview) {
 			const bar = this.list.createDiv('gvkit-arrange-scope');
-			if (overview) bar.createEl('strong', { text: '办公室主任' });
 			bar.createSpan({ text: [this.delegatedOnly && '已交办 AI', this.projectsOnly && '开发工程'].filter(Boolean).join(' · ') });
 			iconButton(bar, '退出筛选', 'x', () => {
 				if (this.delegatedOnly) void this.closeDirector();
 				else { this.projectsOnly = false; this.paintLists(); }
 			});
-		} else if (!this.choosingParent) {
+		} else if (!this.choosingParent && !overview) {
 			if (goal) this.row(this.list, goal, 'main', true);
 			else {
 				const slot = this.list.createDiv('gvkit-arrange-row gvkit-arrange-daily-goal');
@@ -1672,11 +1719,29 @@ export class ArrangeView extends ItemView {
 	}
 	private paintWakeLog(block = this.list.createDiv('gvkit-wakes')): void {
 		block.empty();
-		const data = recentWakes(this.snapshot);
-		if (!data) {
-			if (this.snapshot) block.createDiv({ cls: 'gvkit-director-health', text: '模型唤醒记录暂不可用' });
-			return;
+		const current = recentWakes(this.snapshot);
+		const synced = this.snapshot && !stale(this.snapshot) && current && !current.partial;
+		const cached = recentWakes(this.lastWakeLog);
+		// Never hide a new valid round behind an older cached count.
+		const usePartial = current?.partial && current.groups.some(group => {
+			const known = cached?.groups.find(g => g.id === group.id);
+			return group.rows.some(row => !known?.rows.some(w => w.round === row.round));
+		});
+		const data = synced || usePartial ? current : cached;
+		if (!synced) {
+			const row = block.createDiv('gvkit-wake-sync');
+			const stamp = this.lastWakeLog && new Date(this.lastWakeLog.updated * 1000)
+				.toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false });
+			row.createSpan({ text: usePartial ? '仅显示可读取的唤醒记录' : stamp ? '唤醒明细更新于 ' + stamp
+				: this.readingDirector ? '正在读取唤醒记录…' : '等待唤醒记录同步' });
+			const retry = row.createEl('button', { text: '重新读取', attr: { type: 'button' } });
+			retry.onclick = () => { retry.disabled = true; void this.refreshDirector(); };
+			if (!data?.total) {
+				if (stamp && data) block.createDiv({ cls: 'gvkit-wake-empty', text: '已同步的记录中，近 24 小时没有唤醒' });
+				return;
+			}
 		}
+		if (!data) return;
 		if (!data.total) {
 			block.createDiv({ cls: 'gvkit-wake-empty', text: '近 24 小时未唤醒模型' });
 			return;
@@ -1794,7 +1859,7 @@ export class ArrangeView extends ItemView {
 			return;
 		}
 		const { filter, hierarchyFilter, projectsOnly, searchOpen, selected } = this;
-		const previous = { filter, hierarchyFilter, projectsOnly, searchOpen, selected,
+		const previous = { filter, hierarchyFilter, projectsOnly, searchOpen, selected, searchDate: this.searchDate,
 			query: this.searchInput.value, scroll: this.list.scrollTop };
 		if (selected) { await this.select(null); if (this.selected) return; }
 		this.clearMultiForScope();
@@ -1804,6 +1869,7 @@ export class ArrangeView extends ItemView {
 		if (shortcut) {
 			this.filter = this.hierarchyFilter = 'all';
 			this.projectsOnly = this.searchOpen = false;
+			this.searchDate = null;
 			this.searchInput.value = '';
 			this.syncSearch();
 			void this.refreshDirector();
@@ -1812,12 +1878,19 @@ export class ArrangeView extends ItemView {
 	}
 	private async closeDirector(): Promise<void> {
 		const previous = this.previousScope;
-		if (!previous || this.busy || this.choosingParent) return;
+		if (!this.delegatedOnly) return;
+		if (this.busy || this.choosingParent) {
+			new Notice(this.choosingParent ? '请先完成上级选择' : '正在保存，请稍后再试');
+			return;
+		}
 		if (this.selected) { await this.select(null); if (this.selected) return; }
 		this.clearMultiForScope();
 		this.previousScope = undefined;
 		this.delegatedOnly = this.directorHome = false;
+		this.snapshotRequest++;
+		this.readingDirector = false;
 		this.showWakeLog = false; this.openWakeItems.clear();
+		if (!previous) { this.paintLists(); return; }
 		const { query, scroll, selected, ...scope } = previous;
 		Object.assign(this, scope); this.searchInput.value = query;
 		this.syncSearch(); this.paintLists();

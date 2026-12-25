@@ -48,6 +48,7 @@ export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';
 `;
 
 test('inline edits persist to Markdown, switch safely, and retain drafts on invalid or failed saves', () => exerciseView(false));
+test('director on iPad restores scope and recovers a delayed log', () => exerciseView(true, false, undefined, false, false, true));
 for (const desktop of [false,true]) test(`director delegation and scoped navigation in an isolated Vault (desktop=${desktop})`,
     () => exerciseView(true, false, undefined, false, desktop));
 
@@ -57,7 +58,7 @@ for (const mobile of [true, false]) test(`header icon choices persist and keep m
 
 test('note hashes stay visible until heading text is entered', () => exerciseView(false, false, undefined, true));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean, hashes = false, desktop = false) {
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean, hashes = false, desktop = false, ipad = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -90,11 +91,11 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		proto.createDiv = function (options: unknown) { return this.createEl('div', options); };
 		proto.createSpan = function (options: unknown) { return this.createEl('span', options); };
 		proto.scrollIntoView = () => {};
-		await build({ stdin: { contents: `export {ArrangeBodyEditor} from './src/arrangeBodyEditor';export {ArrangeView} from './src/arrangeView';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
+		await build({ stdin: { contents: `export {ArrangeBodyEditor} from './src/arrangeBodyEditor';export {ArrangeView,registerArrange} from './src/arrangeView';export {registerSyncStatus} from './src/syncStatus';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
 			b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
 			b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
-		const { ArrangeBodyEditor, ArrangeView, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		const { ArrangeBodyEditor, ArrangeView, registerArrange, registerSyncStatus, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
 		if (hashes) {
 			const body = new ArrangeBodyEditor(window.document.body, '', '', {}, '', {}, () => {});
 			try {
@@ -137,6 +138,10 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 				events.set(name, () => { for (const fn of group) fn(); }); return { off: () => group.delete(callback) };
 			} } };
 		const store = new ArrangeStore(app);
+		if (ipad) {
+			Object.assign(tabletPlatform, { isIosApp: true, isTablet: true });
+			window.document.body.classList.add('is-ios','is-tablet','is-mobile');
+		}
 		if (headerMobile !== undefined) tabletPlatform.isMobileApp = headerMobile;
 		if (director || itemLinks || headerMobile !== undefined) { await store.load(); await store.initialize(); }
 		if (itemLinks || desktop) {
@@ -297,7 +302,32 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await vault.create('settings/gvkit/director-status.md', '<!-- gvkit-director-status -->\n' + JSON.stringify({
 				checked: Math.floor(Date.now()/1000), errors: 0, states: { [grand]: 'review', [first]: 'owner' }
 			}));
-			await view.openDirector(); await view.refreshDirector(); assert.deepEqual(ids(), [grand]);
+			Object.assign(app.workspace, { containerEl: host, getMostRecentLeaf: () => ({ view }) });
+			Object.assign(vault, { getName: () => 'test' });
+			const plugin = { app, manifest: { version: 'test' }, registerView() {}, addCommand() {}, addRibbonIcon() {},
+				registerObsidianProtocolHandler() {}, register: view.register.bind(view), registerEvent: view.registerEvent.bind(view),
+				registerDomEvent: view.registerDomEvent.bind(view) };
+			registerSyncStatus(plugin, registerArrange(plugin).toggleDirector);
+			const bot = host.querySelector<HTMLButtonElement>('.gvkit-director-entry')!;
+			const waitFor = async (done: () => boolean) => {
+				for (let n = 0; n < 100 && !done(); n++) await new Promise(resolve => setTimeout(resolve, 5));
+				assert.ok(done());
+			};
+			const toggleHome = async () => { bot.click(); await waitFor(() => !bot.disabled); };
+			assert.equal(bot.getAttribute('aria-pressed'), 'false');
+			await toggleHome(); await view.refreshDirector(); assert.deepEqual(ids(), [grand]);
+			assert.equal(bot.getAttribute('aria-pressed'), 'true');
+			assert.equal(window.getComputedStyle(bot).backgroundColor, '#2563eb');
+			const bar = root.querySelector<HTMLElement>('.gvkit-director-bar')!;
+			assert.equal(bar.hidden, false); assert.equal(view.list.contains(bar), false);
+			const exit = bar.querySelector<HTMLButtonElement>('button')!;
+			assert.equal(exit.textContent, '关闭');
+			assert.equal(window.getComputedStyle(exit).minHeight, '44px');
+			view.list.scrollTop = 500;
+			exit.click(); await waitFor(() => bar.hidden);
+			assert.equal(bot.getAttribute('aria-pressed'), 'false');
+			assert.equal(view.searchInput.value, '第二项'); assert.equal(view.list.scrollTop, 73);
+			await toggleHome(); await view.refreshDirector();
 			const statusFile = vault.getFileByPath('settings/gvkit/director-status.md');
 			const statusBefore = await vault.read(statusFile);
 			await vault.process(statusFile, raw => raw.replace(/"errors":0/, '"errors":1'));
@@ -305,9 +335,9 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.match(view.list.textContent, /检查出错/);
 			await vault.process(statusFile, () => statusBefore);
 			await view.refreshDirector();
-			assert.match(view.list.textContent, /办公室主任.*运行正常.*等待我验收/);
+			assert.match(root.textContent!, /办公室主任.*运行正常.*等待我验收/);
 			// This is the real director home. Old snapshots never mean zero wakes.
-			assert.match(view.list.textContent, /唤醒记录暂不可用/);
+			assert.match(view.list.textContent, /等待唤醒记录同步/); assert.doesNotMatch(view.list.textContent,/未唤醒模型/);
 			const stamp = Math.floor(Date.now()/1000);
 			const log = [
 				{ id:first, at:stamp-32, round:1, why:'work' },
@@ -317,9 +347,27 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 				{ id:first, at:stamp-86401, round:2, why:'expired' },
 			];
 			const logSnapshot = (wakes: unknown) => statusBefore.replace('"states":', '"wakes":'+JSON.stringify(wakes)+',"states":');
+			const wakeEl = (sel:string) => view.list.querySelector('.gvkit-wakes '+sel);
+			const path = 'settings/gvkit/director-wakes.md';
+			const source = (rows: unknown) => '\uFEFF<!-- gvkit-director-wakes -->\r\n'+JSON.stringify({ updated: stamp, wakes: rows });
+			// While indexing catches up, the independently synced file is already on disk.
+			Object.assign(vault,{ adapter: { exists: async (p:string) => p===path, read: async () => source(log.slice(0,1)) } });
+			wakeEl('.gvkit-wake-sync button').click();
+			await waitFor(() => !!wakeEl('.gvkit-wake-total'));
+			assert.match(wakeEl('.gvkit-wake-total').textContent,/1 次/);
+			const wakeFile = await vault.create(path, source(log));
+			window.dispatchEvent(new window.Event('focus'));
+			await waitFor(() => wakeEl('.gvkit-wake-total')?.textContent.includes('3 次'));
+			await vault.process(wakeFile, () => source([{ id:'bad' }]));
+			await vault.process(statusFile, () => logSnapshot([{ id:first, round:3, at:stamp, why:'due' }, {round:0}]));
+			await view.refreshDirector();
+			assert.match(view.list.textContent,/仅显示可读取的唤醒记录.*1 次/);
+			await vault.process(statusFile, () => logSnapshot([...log, {round:0}]));
+			await view.refreshDirector();
+			assert.match(view.list.textContent,/3 次/);
 			await vault.process(statusFile, () => logSnapshot(log));
 			await view.refreshDirector();
-			const wakeEl = (sel:string) => view.list.querySelector('.gvkit-wakes '+sel);
+			assert.equal(wakeEl('.gvkit-wake-sync'),null);
 			assert.match(wakeEl('.gvkit-wake-total').textContent, /近 24 小时唤醒模型 3 次.*2 项/);
 			assert.equal(wakeEl('.gvkit-wake-item'),null);
 			wakeEl('.gvkit-wake-total').click();
@@ -337,14 +385,14 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(wakeEl('.gvkit-wake-detail'),null);
 			await vault.process(statusFile, () => logSnapshot([{id:grand,round:0}]));
 			await view.refreshDirector();
-			assert.match(view.list.textContent,/唤醒记录暂不可用.*等待我验收/);
+			assert.match(view.list.textContent,/唤醒明细更新于.*3 次.*等待我验收/);
 			await vault.process(statusFile, () => logSnapshot([]));
 			await view.refreshDirector();
 			assert.match(view.list.textContent,/近 24 小时未唤醒模型/);
 			await vault.process(statusFile, () => statusBefore);
 			await view.refreshDirector();
 			assert.ok(view.list.querySelector('[data-id="' + grand + '"] .gvkit-delegation'));
-			assert.match(view.list.textContent, /已交办 AI/);
+			assert.match(bar.textContent!, /已交办 AI/);
 			await view.select(grand);
 			view.currentPane.title.value = '取消交办时保留已写标题';
 			const menuCount = window.menus?.length ?? 0;
@@ -398,9 +446,28 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await click();
 			assert.equal(button().getAttribute('aria-pressed'), 'true');
 			await view.select(null);
-			await view.closeDirector();
+			await toggleHome();
+			assert.equal(bar.hidden,true); assert.equal(bot.getAttribute('aria-pressed'),'false');
 			assert.equal(view.searchInput.value, '第二项'); assert.equal(view.hierarchyFilter, 'roots');
 			assert.equal(view.list.scrollTop, 73); assert.deepEqual(ids(), [second]);
+			await view.openDirector(false);
+			assert.equal(bot.getAttribute('aria-pressed'), 'false');
+			await view.closeDirector();
+			await view.select(second);
+			await toggleHome(); await view.select(grand);
+			const original = view.currentPane.title.value;
+			view.currentPane.title.value = '保留未保存的标题'; fail = true;
+			await toggleHome(); fail = false;
+			assert.equal(view.isDirectorOpen, true); assert.equal(bot.getAttribute('aria-pressed'), 'true');
+			assert.equal(view.currentPane.title.value, '保留未保存的标题');
+			view.currentPane.title.value = original;
+			await toggleHome(); assert.equal(view.selected,second);
+			await toggleHome(); view.previousScope = undefined;
+			// A response that arrives after close must not reopen the director.
+			const late = view.refreshDirector();
+			await toggleHome(); await late;
+			assert.equal(view.isDirectorOpen, false); assert.equal(bar.hidden,true);
+			assert.equal(bot.getAttribute('aria-pressed'), 'false');
 			return;
 		}
 		// Desktop breathe settings share the original Markdown Store and View CSS variables.

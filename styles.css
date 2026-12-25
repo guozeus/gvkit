@@ -587,6 +587,11 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-director-replies { padding-inline: 12px; overflow-wrap: anywhere; user-select: text; }
 
 .gvkit-director-entry.clickable-icon { position: relative; width: 28px; height: 28px; padding: 4px; flex: 0 0 auto; }
+.gvkit-director-entry.clickable-icon[aria-pressed="true"] { background-color: #2563eb; color: #fff; --icon-color: #fff; --icon-color-hover: #fff; --icon-opacity: 1; border-radius: 6px; }
+.gvkit-director-bar:not([hidden]) { display: flex; align-items: center; flex: 0 0 auto; gap: 10px; padding-inline: 12px 4px; border-bottom: 1px solid var(--background-modifier-border); }
+.gvkit-director-bar span { flex: 1; min-width: 0; color: var(--text-muted); font-size: var(--font-ui-small); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gvkit-director-bar button, .gvkit-wake-sync button { flex: none; min-height: 44px; min-width: 60px; background: transparent; box-shadow: none; color: var(--text-accent); font-weight: 600; }
+.gvkit-wake-sync { display: flex; align-items: center; justify-content: space-between; font-size: var(--font-ui-small); color: var(--text-muted); }
 .gvkit-director-entry.needs-owner::after { content: ''; position: absolute; top: 2px; right: 1px; width: 7px; height: 7px; border-radius: 50%; background: var(--text-error); }
 .gvkit-director-health { font-size: var(--font-ui-small); color: var(--text-muted); padding: 4px 12px; }
 .gvkit-wakes:not(:empty) { margin: 4px 12px; border-block: 1px solid var(--background-modifier-border); }

@@ -51,8 +51,14 @@ export function syncState(sync: NativeSync | null | undefined, online = true): S
  } catch { return 'unknown'; }
 }
 
+// Selection belongs to the visible view, not to the movable header button.
+export function syncDirectorSelection(view: { containerEl: HTMLElement }) {
+ const button = view.containerEl?.querySelector('.gvkit-director-entry');
+ button?.setAttribute('aria-pressed', String('isDirectorOpen' in view && view.isDirectorOpen === true));
+}
+
 /** A single native header control follows the active document on every device. */
-export function registerSyncStatus(plugin: Plugin, openDirector?: () => Promise<void>): void {
+export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promise<void>): void {
  const app = plugin.app as SyncApp;
  const manager = app.internalPlugins;
  let sync: NativeSync | null | undefined;
@@ -111,7 +117,7 @@ export function registerSyncStatus(plugin: Plugin, openDirector?: () => Promise<
    button.onclick = open;
   }
   if (button.parentElement !== parent) parent.prepend(button);
-  if (openDirector) {
+  if (toggleDirector) {
    if (!director) {
     const entry = director = doc.createElement('button');
     entry.type = 'button';
@@ -123,12 +129,13 @@ export function registerSyncStatus(plugin: Plugin, openDirector?: () => Promise<
     entry.onclick = async () => {
      if (entry.disabled) return;
      entry.disabled = true;
-     try { await openDirector(); }
-     catch (error) { console.error('办公室主任打开出错', error); new Notice('办公室主任打开出错，请重试'); }
-     finally { entry.disabled = false; }
+     try { await toggleDirector(); }
+     catch (error) { console.error('切换办公室主任出错', error); new Notice('切换办公室主任出错，请重试'); }
+     finally { entry.disabled = false; refresh(); }
     };
    }
    if (button.nextElementSibling !== director) button.after(director);
+   if (view) syncDirectorSelection(view);
   }
   const state = syncState(sync, doc.defaultView?.navigator.onLine !== false);
   const presentation = states[state];
@@ -155,7 +162,7 @@ export function registerSyncStatus(plugin: Plugin, openDirector?: () => Promise<
  plugin.registerEvent(app.workspace.on('active-leaf-change', refresh));
  plugin.registerEvent(app.workspace.on('layout-change', refresh));
  plugin.registerEvent(app.workspace.on('window-open', (_win, win) => listen(win.document)));
- if (openDirector && app.vault) {
+ if (toggleDirector && app.vault) {
   for (const event of ['create', 'modify', 'delete', 'rename']) {
    plugin.registerEvent(app.vault.on(event as 'modify', file => { if (file.path === STATUS_PATH) void badge(); }));
   }
