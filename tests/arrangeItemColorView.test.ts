@@ -114,6 +114,15 @@ async function exerciseView(sync: boolean, focusMobile?: boolean) {
 			await store.edit(id, coloredTitle, source, null);
 			await view.select(id);
 			const pane = view.currentPane, editor = pane.body.editor, input = view.input;
+			// CodeMirror may omit the last block until the selection enters it.
+			const copy = pane.preview.querySelector('.gvkit-arrange-body-copy');
+			assert.ok(copy, 'copy is present before the last line enters the editor viewport');
+			const checkCopy = () => {
+				assert.equal(pane.preview.querySelectorAll('.gvkit-arrange-body-copy').length, 1);
+				assert.equal(editor.dom.nextElementSibling, copy, 'the same action follows the editor outside its virtual lines');
+				assert.equal(copy.hidden, false);
+			};
+			checkCopy();
 			// happy-dom has no flex layout. Model the browser clamping bottom scroll
 			// offsets when a forced layout temporarily gives the panes more space.
 			input.parentElement.style.paddingBottom = '0px';
@@ -140,13 +149,41 @@ async function exerciseView(sync: boolean, focusMobile?: boolean) {
 			const offsets = () => [pane.scroll.scrollTop, view.list.scrollTop];
 			assert.deepEqual(offsets(), [800, 400], 'first focus must not move either pane');
 			assert.equal(editor.state.selection.main.head, source.length - 1);
+			checkCopy();
 			editor.dispatch({ selection: { anchor: source.length, head: source.length - 2 } });
+			const selection = editor.state.selection;
+			const press = new window.PointerEvent('pointerdown', { bubbles: true, cancelable: true });
+			copy.dispatchEvent(press);
+			assert.ok(press.defaultPrevented);
+			copy.click();
+			assert.equal(copied.at(-1), '标色标题\n\n' + source);
+			assert.ok(editor.hasFocus && editor.state.selection.eq(selection));
+			checkCopy();
 			await view.reload('vault_change');
 			assert.deepEqual(offsets(), [800, 400], 'unchanged sync must not move either pane');
 			assert.equal(editor.hasFocus, true);
 			assert.equal(editor.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to), '末行');
 			assert.equal(input.value, '草稿一\n草稿二');
 			assert.equal(composer.style.height, '');
+			editor.dispatch({ selection: { anchor: 0 } });
+			editor.contentDOM.blur();
+			await new Promise(resolve => window.requestAnimationFrame(resolve));
+			checkCopy();
+			copy.click();
+			assert.equal(copied.length, 2);
+			assert.equal(copied.at(-1), '标色标题\n\n' + source);
+			assert.equal(editor.hasFocus, false);
+			editor.contentDOM.focus();
+			checkCopy();
+			assert.deepEqual(offsets(), [800, 400]);
+			for (const text of ['末行\n', '', '短附注']) {
+				pane.body.value = text;
+				checkCopy();
+				assert.equal(editor.contentDOM.querySelectorAll('.cm-line').length, text.split('\n').length);
+				copy.click();
+				assert.equal(copied.at(-1), '标色标题\n\n' + text);
+				assert.equal(editor.state.doc.toString(), text);
+			}
 			return;
 		}
 

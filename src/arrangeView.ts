@@ -227,6 +227,15 @@ class DetailPane {
 		this.error.hidden = true;
 		this.preview = this.scroll.createDiv({ cls: 'gvkit-arrange-body', attr: { tabindex: '0', 'aria-label': '编辑事项正文' } });
 		this.body = this.createBody(item);
+		// CodeMirror can add or drop the final block when the selection moves.
+		// Keep the copy row in the pane's normal flow, outside the editable lines.
+		const copy = iconButton(this.preview, '复制标题及附注', 'copy', event => {
+			event.preventDefault();
+			const current = this.host.item(this.itemId);
+			if (current) this.host.copy(this, current, true);
+		});
+		copy.addClass('gvkit-arrange-body-copy');
+		copy.addEventListener('pointerdown', event => event.preventDefault());
 		this.replies = this.scroll.createDiv('gvkit-director-replies');
 		this.replies.hidden = true;
 		this.children = this.scroll.createDiv('gvkit-arrange-children');
@@ -265,10 +274,7 @@ class DetailPane {
 		return new ArrangeBodyEditor(this.preview, paneNote(item).owner, this.host.store.state.bodyPlaceholder, this.host.app, item.path, this.host.component, () => {
 			if (this.restoring) return;
 			this.error.hidden = true; this.scheduleSave();
-		}, () => { if (!this.restoring) this.host.fitCaret(); }, () => {
-			const current = this.host.item(this.itemId);
-			if (current) this.host.copy(this, current, true);
-		}, () => this.syncStyleTools('body'), this.host.openItemLink);
+		}, () => { if (!this.restoring) this.host.fitCaret(); }, () => this.syncStyleTools('body'), this.host.openItemLink);
 	}
 
 	private resizeTitle(): void {

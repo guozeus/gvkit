@@ -1108,7 +1108,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			view.editing.body.value = html;
 			assert.equal(editorSurface.querySelector('strong')?.textContent, '加粗文字');
 			assert.equal(editorSurface.textContent.trim(), '加粗文字');
-			assert.ok(editorSurface.querySelector('.gvkit-arrange-body-copy'), 'structural HTML closing lines do not hide the existing copy action');
+			assert.ok(live.dom.nextElementSibling?.matches('.gvkit-arrange-body-copy'), 'structural HTML closing lines do not hide the existing copy action');
 			const markup = editorSurface.innerHTML;
 			view.editing.body.focus(html.indexOf('加粗文字')); view.input.focus();
 			assert.equal(editorSurface.innerHTML, markup); assert.equal(view.editing.body.value, html);
@@ -1149,7 +1149,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await new Promise(resolve => setTimeout(resolve, 0));
 			copyBody = root.querySelector<HTMLButtonElement>('.gvkit-arrange-body-copy')!;
 			assert.ok(copyBody); assert.equal(copyBody.closest('a, .cm-line'), null);
-			assert.equal(view.editing.body.editor.posAtDOM(copyBody), markdown.length);
+			assert.equal(view.editing.body.dom.nextElementSibling, copyBody);
+			assert.equal(view.editing.body.editor.state.doc.toString(), markdown);
 		}
 		copyFails = true; copyBody.click(); await new Promise(resolve => setTimeout(resolve, 0));
 		assert.equal((window as any).notices.at(-1), '复制出错，请重试'); copyFails = false;
@@ -1158,7 +1159,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		await new Promise(resolve => setTimeout(resolve, 0)); assert.equal(copied.at(-1), '正在编辑的标题');
 		view.editing.title.value = '光标标题';
 		view.editing.body.value = ''; view.renderBody(); await new Promise(resolve => setTimeout(resolve, 0));
-		assert.equal(root.querySelector('.gvkit-arrange-body-copy'), null, 'empty notes have no copy icon');
+		assert.equal(root.querySelector('.gvkit-arrange-body-copy'), copyBody, 'empty notes keep the same copy action');
 		view.editing.body.value = '## 标题\n\n第一段 **加粗文字** 尾部\n\n第二行文字'; view.renderBody();
 		await store.setDate(family, originalCopyDate);
 		// Settings update the existing editor, and new Store reads all preferences from Markdown.

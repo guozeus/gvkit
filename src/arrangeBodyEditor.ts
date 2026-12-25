@@ -5,7 +5,7 @@ import { Decoration, EditorView, keymap, placeholder, WidgetType, type Decoratio
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown as markdownSupport, insertNewlineContinueMarkupCommand, deleteMarkupBackward } from '@codemirror/lang-markdown';
 import { parser, GFM, type MarkdownExtension } from '@lezer/markdown';
-import { MarkdownRenderer, sanitizeHTMLToDom, setIcon, type App, type Component } from 'obsidian';
+import { MarkdownRenderer, sanitizeHTMLToDom, type App, type Component } from 'obsidian';
 
 // This editor belongs only to Arrange. Its document is always the original
 // Markdown, including syntax hidden by decorations; no HTML round-trip occurs.
@@ -181,7 +181,7 @@ class Rendered extends WidgetType {
 	ignoreEvent(): boolean { return false; }
 }
 
-function parsedDocument(state: EditorState, app: App, path: string, component: Component, copy?: () => void): DecorationSet {
+function parsedDocument(state: EditorState, app: App, path: string, component: Component): DecorationSet {
 	const source = state.doc.toString(), ranges: Range<Decoration>[] = [];
 	const tags: { tag: HTMLElement; from: number }[] = [];
 	const hide = (from: number, to: number) => { if (to > from) ranges.push(Decoration.replace({}).range(from, to)); };
@@ -320,22 +320,6 @@ function parsedDocument(state: EditorState, app: App, path: string, component: C
 		}
 		return true;
 	} });
-	if (copy && source.trim()) {
-		class Copy extends WidgetType {
-			toDOM(): HTMLElement {
-				const button = document.createElement('button');
-				button.type = 'button'; button.className = 'gvkit-arrange-icon gvkit-arrange-body-copy';
-				button.setAttribute('aria-label', '复制标题及附注'); button.title = '复制标题及附注';
-				setIcon(button, 'copy');
-				button.onmousedown = event => event.preventDefault();
-				button.onclick = event => { event.preventDefault(); event.stopPropagation(); copy?.(); };
-				return button;
-			}
-			ignoreEvent(): boolean { return true; }
-		}
-		// Keep the action on its own visual line without adding to the document.
-		ranges.push(Decoration.widget({ widget: new Copy(), block: true, side: 1 }).range(state.doc.length));
-	}
 	return Decoration.set(ranges, true);
 }
 
@@ -343,11 +327,11 @@ export class ArrangeBodyEditor {
 	readonly editor: EditorView;
 	readonly dom: HTMLElement;
 	private hint: string;
-	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, copy?: () => void, selectionChanged: () => void = () => {}, openItem?: (id: string) => void) {
+	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, selectionChanged: () => void = () => {}, openItem?: (id: string) => void) {
 		this.hint = hint;
 		const parsed = StateField.define<DecorationSet>({
-			create: state => parsedDocument(state, app, path, component, copy),
-			update: (value, tr) => tr.docChanged ? parsedDocument(tr.state, app, path, component, copy) : value,
+			create: state => parsedDocument(state, app, path, component),
+			update: (value, tr) => tr.docChanged ? parsedDocument(tr.state, app, path, component) : value,
 			provide: field => [EditorView.decorations.from(field), EditorView.atomicRanges.of(view => view.state.field(field).update({
 				filter: (_from, _to, value) => !value.spec.tagName && !value.spec.class,
 			}))],
