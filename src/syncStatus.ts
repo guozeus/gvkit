@@ -53,8 +53,11 @@ export function syncState(sync: NativeSync | null | undefined, online = true): S
 
 // Selection belongs to the visible view, not to the movable header button.
 export function syncDirectorSelection(view: { containerEl: HTMLElement }) {
- const button = view.containerEl?.querySelector('.gvkit-director-entry');
- button?.setAttribute('aria-pressed', String('isDirectorOpen' in view && view.isDirectorOpen === true));
+ const button = view.containerEl?.querySelector<HTMLElement>('.gvkit-director-entry');
+ const open = 'isDirectorOpen' in view && view.isDirectorOpen === true;
+ button?.setAttribute('aria-pressed', String(open));
+ const fallback = view.containerEl?.querySelector<HTMLElement>('.gvkit-director-fallback');
+ if (fallback) fallback.hidden = !open || !!button?.getClientRects().length;
 }
 
 /** A single native header control follows the active document on every device. */
@@ -107,7 +110,7 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
   const view = app.workspace.getMostRecentLeaf()?.view;
   const parent = view?.containerEl.querySelector<HTMLElement>('.view-header .view-actions')
    ?? view?.containerEl.querySelector<HTMLElement>('.view-header');
-  if (!parent) { button?.remove(); director?.remove(); return; }
+  if (!parent) { button?.remove(); director?.remove(); if (view) syncDirectorSelection(view); return; }
   const doc = parent.ownerDocument;
   if (!button) {
    button = doc.createElement('button');

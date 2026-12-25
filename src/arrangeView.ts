@@ -1,5 +1,7 @@
 import { syncDirectorSelection } from './syncStatus';
-import { STATUS_PATH, WAKE_PATH, checkLabel, readOverview, readWakeLog, recentWakes, wakeReason, stages, stageOf, stale, type Overview, type WakeLog } from './directorStatus';
+import { STATUS_PATH, WAKE_PATH, SCHEDULE_PATH, checkLabel, readOverview, readWakeLog, newestWakeLog, recentWakes,
+	pendingRequest, readScheduleRequest, requestSchedule, wakeReason, stages, stageOf, stale,
+	type Overview, type WakeLog, type ScheduleRequest } from './directorStatus';
 import { V2_ROOT } from './arrangeV2';
 import { repeatLabel, type RepeatRule } from './arrangeRepeat';
 import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from './arrangeDatePicker';
@@ -667,6 +669,45 @@ export class ArrangeView extends ItemView {
 	private delegatedOnly = false;
 	private directorHome = false;
 	private directorBar!: HTMLElement;
+	private directorHealth!: HTMLElement;
+	private scheduleButton!: HTMLButtonElement;
+	private scheduleRequest: ScheduleRequest | null | undefined;
+	private submittingSchedule = false;
+
+	private paintSchedule(): void {
+		const snapshot = this.snapshot, schedule = snapshot?.schedule;
+		this.directorHealth.textContent = checkLabel(snapshot);
+		this.directorHealth.title = this.directorHealth.textContent;
+		const button = this.scheduleButton;
+		button.hidden = !schedule;
+		if (!snapshot || !schedule) return;
+		const pending = this.submittingSchedule || pendingRequest(this.scheduleRequest ?? null, schedule);
+		button.disabled = pending || stale(snapshot) || this.scheduleRequest === undefined;
+		button.textContent = pending ? (schedule.paused ? '恢复待确认' : '暂停待确认') : schedule.paused ? '恢复定时' : '暂停定时';
+		button.title = pending ? '正在等待开发机确认' : button.disabled ? '请等待同步'
+			: schedule.paused ? '继续跟进已交办事项' : '暂停自动派工和跟进，已运行的会话继续执行';
+	}
+
+	private async changeSchedule(): Promise<void> {
+		const schedule = this.snapshot?.schedule;
+		if (!schedule || this.submittingSchedule || this.scheduleButton.disabled || !this.isDirectorOpen) return;
+		const sync = this.containerEl?.querySelector<HTMLElement>('.gvkit-sync-status')?.dataset.state;
+		if (sync && ['disconnected','disabled','paused','error','connecting','uninitialized'].includes(sync)) {
+			new Notice('请先连接 Obsidian 同步，定时未更改');
+			return;
+		}
+		this.submittingSchedule = true;
+		this.paintSchedule();
+		try {
+			this.scheduleRequest = await requestSchedule(this.app, schedule);
+		} catch (error) {
+			console.warn('提交主任定时设置出错', error);
+			new Notice('未确认定时更改，请检查同步状态');
+		} finally {
+			this.submittingSchedule = false;
+			if (this.isDirectorOpen) { this.paintSchedule(); void this.refreshDirector(); }
+		}
+	}
 	get isDirectorOpen(): boolean { return this.directorHome && this.delegatedOnly && !this.closed; }
 	async toggleDirector(): Promise<void> {
 		if (this.isDirectorOpen) await this.closeDirector();
@@ -681,27 +722,17 @@ export class ArrangeView extends ItemView {
 	private async refreshDirector(): Promise<void> {
 		const token = ++this.snapshotRequest;
 		this.readingDirector = true;
-		let data: Overview | null | undefined;
-		try { data = await readOverview(this.app); }
-		catch (error) { console.warn('读取主任状态出错', error); }
-		if (token !== this.snapshotRequest || !this.isDirectorOpen) return;
-		const current = recentWakes(data);
-		let backup: WakeLog | null = null;
-		if (!data || stale(data) || !current || current.partial) {
-			try { backup = await readWakeLog(this.app); }
-			catch (error) { console.warn('读取独立唤醒明细出错', error); }
-		}
+		const [data, backup] = await Promise.all([
+			readOverview(this.app).catch(error => { console.warn('读取主任状态出错', error); return undefined; }),
+			readWakeLog(this.app).catch(error => { console.warn('读取独立唤醒明细出错', error); return null; }),
+		]);
+		const request = data?.schedule ? await readScheduleRequest(this.app).catch(error => {
+			console.warn('读取主任定时设置出错', error); return undefined;
+		}) : undefined;
 		if (token !== this.snapshotRequest || !this.isDirectorOpen) return;
 		this.readingDirector = false;
-		// Never add the projections together. A fresh, complete overview wins,
-		// including a confirmed empty log after all rounds expire.
-		if (current && !current.partial && data?.wakes && (!stale(data) || data.checked >= (this.lastWakeLog?.updated ?? 0))) {
-			this.lastWakeLog = { updated: data.checked, wakes: data.wakes };
-		}
-		const fallback = recentWakes(backup);
-		if (backup && fallback && !fallback.partial && backup.updated >= (this.lastWakeLog?.updated ?? 0)) {
-			this.lastWakeLog = backup;
-		}
+		this.lastWakeLog = newestWakeLog(this.lastWakeLog, data, backup);
+		this.scheduleRequest = request;
 		this.snapshot = data;
 		this.paintLists();
 	}
@@ -977,9 +1008,17 @@ export class ArrangeView extends ItemView {
 		this.directorBar = root.createDiv('gvkit-director-bar');
 		this.directorBar.hidden = true;
 		this.directorBar.createEl('strong', { text: '办公室主任' });
-		this.directorBar.createSpan({ text: '已交办 AI' });
-		const exit = this.directorBar.createEl('button', { text: '关闭', attr: { type: 'button', 'aria-label': '关闭办公室主任' } });
-		exit.onclick = () => { void this.closeDirector(); };
+		this.directorBar.createSpan({ cls: 'gvkit-director-scope', text: '已交办 AI' });
+		this.directorHealth = this.directorBar.createSpan({ cls: 'gvkit-director-health', attr: { role: 'status' } });
+		const commands = this.directorBar.createDiv('gvkit-director-commands');
+		this.scheduleButton = commands.createEl('button', { cls: 'gvkit-director-schedule', attr: { type: 'button' } });
+		this.scheduleButton.hidden = true;
+		this.scheduleButton.onclick = () => { void this.changeSchedule(); };
+		const fallback = commands.createEl('button', { cls: 'gvkit-director-fallback clickable-icon',
+			attr: { type: 'button', 'aria-label': '关闭办公室主任', 'aria-pressed': 'true' } });
+		fallback.hidden = true;
+		setIcon(fallback, 'bot');
+		fallback.onclick = () => { void this.closeDirector(); };
 		this.area = root.createDiv('gvkit-arrange-area');
 		this.list = this.area.createDiv('gvkit-arrange-list');
 		this.list.setAttribute('aria-label', '事项列表');
@@ -1046,7 +1085,7 @@ export class ArrangeView extends ItemView {
 		};
 		for (const name of ['create', 'modify', 'delete', 'rename'] as const) {
 			this.registerEvent(this.app.vault.on(name as 'modify', file => {
-				if ((file.path === STATUS_PATH || file.path === WAKE_PATH) && this.isDirectorOpen) void this.refreshDirector();
+				if ((file.path === STATUS_PATH || file.path === WAKE_PATH || file.path === SCHEDULE_PATH) && this.isDirectorOpen) void this.refreshDirector();
 				if (file.path.startsWith(V2_ROOT + '/')) this.store.v2.invalidate(file.path);
 				if (file.path.startsWith('安排/') || file.path === ARRANGE_STATE_PATH || file.path.startsWith(V2_ROOT + '/')) refresh();
 			}));
@@ -1612,6 +1651,7 @@ export class ArrangeView extends ItemView {
 	private paintLists(): void {
 		if (!this.headline || this.closed) return;
 		this.directorBar.hidden = !this.isDirectorOpen;
+		if (this.isDirectorOpen) this.paintSchedule();
 		syncDirectorSelection(this);
 		this.cancelReorder?.();
 		const facts = this.store.facts();
@@ -1693,7 +1733,6 @@ export class ArrangeView extends ItemView {
 		}
 		const items = this.mainListItems(goal);
 		if (overview) {
-			this.list.createDiv({ cls: 'gvkit-director-health', text: checkLabel(this.snapshot), attr: { role: 'status' } });
 			this.paintWakeLog();
 			for (const key of Object.keys(stages) as (keyof typeof stages)[]) {
 				const group = items.filter(i => stageOf(i, this.snapshot) === key);
@@ -1727,7 +1766,7 @@ export class ArrangeView extends ItemView {
 			const known = cached?.groups.find(g => g.id === group.id);
 			return group.rows.some(row => !known?.rows.some(w => w.round === row.round));
 		});
-		const data = synced || usePartial ? current : cached;
+		const data = usePartial ? current : cached ?? current;
 		if (!synced) {
 			const row = block.createDiv('gvkit-wake-sync');
 			const stamp = this.lastWakeLog && new Date(this.lastWakeLog.updated * 1000)
@@ -1746,11 +1785,12 @@ export class ArrangeView extends ItemView {
 			block.createDiv({ cls: 'gvkit-wake-empty', text: '近 24 小时未唤醒模型' });
 			return;
 		}
-		const toggle = (parent: HTMLElement, cls: string, name: string, count: string, open: boolean, change: () => void) => {
+		const toggle = (parent: HTMLElement, cls: string, name: string, count: string, open: boolean, change: () => void, latest?: string) => {
 			const button = parent.createEl('button', { cls: 'gvkit-wake-toggle ' + cls, attr: {
 				type: 'button', 'aria-expanded': String(open)
 			}});
 			button.createSpan({ cls: 'gvkit-wake-label', text: name });
+			if (latest) button.createSpan({ cls: 'gvkit-wake-latest', text: latest, attr: { title: '最近唤醒 ' + latest } });
 			button.createSpan({ cls: 'gvkit-wake-count', text: count });
 			setIcon(button.createSpan({ cls: 'gvkit-wake-arrow' }), open ? 'chevron-down' : 'chevron-right');
 			button.addEventListener('click', () => {
@@ -1768,7 +1808,12 @@ export class ArrangeView extends ItemView {
 		const index = new Map(this.store.items.map(item => [item.id, item]));
 		const stamp = new Intl.DateTimeFormat('zh-CN', { timeZone: this.store.state.timezone, month: '2-digit',
 			day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+		const timeZone = this.store.state.timezone;
+		const today = dayKey(new Date(), timeZone);
+		const clock = new Intl.DateTimeFormat('zh-CN', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 		for (const { id, rows } of data.groups) {
+			const recent = new Date(rows[0]!.at * 1000);
+			const latest = (dayKey(recent, timeZone) === today ? '' : '昨 ') + clock.format(recent);
 			const item = index.get(id);
 			const expanded = this.openWakeItems.has(id);
 			const group = block.createDiv('gvkit-wake-group');
@@ -1776,7 +1821,7 @@ export class ArrangeView extends ItemView {
 			const button = toggle(group, 'gvkit-wake-item', title, rows.length + ' 次', expanded, () => {
 				if (expanded) this.openWakeItems.delete(id);
 				else this.openWakeItems.add(id);
-			});
+			}, latest);
 			button.dataset.wake = id;
 			if (!expanded) continue;
 			const detail = group.createDiv('gvkit-wake-detail');

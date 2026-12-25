@@ -313,6 +313,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 				for (let n = 0; n < 100 && !done(); n++) await new Promise(resolve => setTimeout(resolve, 5));
 				assert.ok(done());
 			};
+			bot.getClientRects = () => (bot.hidden ? [] : [{}]) as any;
 			const toggleHome = async () => { bot.click(); await waitFor(() => !bot.disabled); };
 			assert.equal(bot.getAttribute('aria-pressed'), 'false');
 			await toggleHome(); await view.refreshDirector(); assert.deepEqual(ids(), [grand]);
@@ -320,11 +321,17 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(window.getComputedStyle(bot).backgroundColor, '#2563eb');
 			const bar = root.querySelector<HTMLElement>('.gvkit-director-bar')!;
 			assert.equal(bar.hidden, false); assert.equal(view.list.contains(bar), false);
-			const exit = bar.querySelector<HTMLButtonElement>('button')!;
-			assert.equal(exit.textContent, '关闭');
-			assert.equal(window.getComputedStyle(exit).minHeight, '44px');
+			const exit = bar.querySelector<HTMLButtonElement>('.gvkit-director-fallback')!;
+			assert.equal(exit.hidden, true);
+			assert.doesNotMatch(bar.textContent!,/关闭/);
+			assert.match(bar.textContent!,/运行正常.*上次检查/);
+			assert.equal(view.list.querySelector('.gvkit-director-health'),null);
+			assert.equal(window.getComputedStyle(bar).minHeight, '44px');
 			view.list.scrollTop = 500;
+			bot.hidden = true; await view.refreshDirector();
+			assert.equal(exit.hidden, false);
 			exit.click(); await waitFor(() => bar.hidden);
+			bot.hidden = false;
 			assert.equal(bot.getAttribute('aria-pressed'), 'false');
 			assert.equal(view.searchInput.value, '第二项'); assert.equal(view.list.scrollTop, 73);
 			await toggleHome(); await view.refreshDirector();
@@ -332,7 +339,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			const statusBefore = await vault.read(statusFile);
 			await vault.process(statusFile, raw => raw.replace(/"errors":0/, '"errors":1'));
 			await view.refreshDirector();
-			assert.match(view.list.textContent, /检查出错/);
+			assert.match(bar.textContent!, /检查出错/);
 			await vault.process(statusFile, () => statusBefore);
 			await view.refreshDirector();
 			assert.match(root.textContent!, /办公室主任.*运行正常.*等待我验收/);
@@ -340,8 +347,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.match(view.list.textContent, /等待唤醒记录同步/); assert.doesNotMatch(view.list.textContent,/未唤醒模型/);
 			const stamp = Math.floor(Date.now()/1000);
 			const log = [
-				{ id:first, at:stamp-32, round:1, why:'work' },
 				{ id:grand, at:stamp-60, round:1, why:'new' },
+				{ id:first, at:stamp-5, round:1, why:'work' },
 				{ id:grand, at:stamp-20, round:2, why:'result' },
 				{ id:grand, at:stamp-20, round:2, why:'result' },
 				{ id:first, at:stamp-86401, round:2, why:'expired' },
@@ -358,6 +365,9 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			const wakeFile = await vault.create(path, source(log));
 			window.dispatchEvent(new window.Event('focus'));
 			await waitFor(() => wakeEl('.gvkit-wake-total')?.textContent.includes('3 次'));
+			wakeEl('.gvkit-wake-total').click();
+			assert.equal(wakeEl('.gvkit-wake-item').dataset.wake, first);
+			wakeEl('.gvkit-wake-total').click();
 			await vault.process(wakeFile, () => source([{ id:'bad' }]));
 			await vault.process(statusFile, () => logSnapshot([{ id:first, round:3, at:stamp, why:'due' }, {round:0}]));
 			await view.refreshDirector();
@@ -368,11 +378,26 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await vault.process(statusFile, () => logSnapshot(log));
 			await view.refreshDirector();
 			assert.equal(wakeEl('.gvkit-wake-sync'),null);
+			// A newer history can arrive while the overview is still marked healthy.
+			const older = logSnapshot(log.slice(0,1)).replace(/"checked":\d+/, '"checked":'+(stamp-300));
+			await vault.process(statusFile, () => older);
+			await vault.process(wakeFile, () => source(log));
+			view.lastWakeLog = undefined;
+			await view.refreshDirector();
+			assert.match(wakeEl('.gvkit-wake-total').textContent,/3 次.*2 项/);
+			await vault.process(wakeFile, () => source([]).replace(/"updated":\d+/, '"updated":'+(stamp-120)));
+			await view.refreshDirector();
+			assert.match(wakeEl('.gvkit-wake-total').textContent,/3 次.*2 项/);
+			await vault.process(statusFile, () => logSnapshot(log));
+			await view.refreshDirector();
 			assert.match(wakeEl('.gvkit-wake-total').textContent, /近 24 小时唤醒模型 3 次.*2 项/);
 			assert.equal(wakeEl('.gvkit-wake-item'),null);
 			wakeEl('.gvkit-wake-total').click();
-			assert.equal(wakeEl('.gvkit-wake-item').dataset.wake, grand);
-			wakeEl('.gvkit-wake-item').click();
+			// One recent wake ranks above two older wakes, even with unsorted input.
+			const groups = [...view.list.querySelectorAll('.gvkit-wake-item')];
+			assert.deepEqual(groups.map(button => button.dataset.wake), [first, grand]);
+			assert.match(wakeEl('.gvkit-wake-latest').textContent,/\d{2}:\d{2}/);
+			groups[1].click();
 			assert.match(wakeEl('.gvkit-wake-detail').textContent, /承办会话交回结果.*新交办/);
 			assert.match(wakeEl('time').textContent,/\d{2}:\d{2}:\d{2}/);
 			await view.refreshDirector();
@@ -393,6 +418,42 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await view.refreshDirector();
 			assert.ok(view.list.querySelector('[data-id="' + grand + '"] .gvkit-delegation'));
 			assert.match(bar.textContent!, /已交办 AI/);
+			const control = bar.querySelector<HTMLButtonElement>('.gvkit-director-schedule')!;
+			assert.equal(control.hidden,true);
+			const setting = await vault.create('settings/gvkit/director-schedule.md','<!-- gvkit-director-schedule -->\n{}\n');
+			const ack = async (paused:boolean, revision:string) => {
+				await vault.process(statusFile, () => statusBefore.replace('"states":', '"schedule":'+JSON.stringify({paused,revision})+',"states":'));
+				await view.refreshDirector();
+			};
+			const readRequest = async () => JSON.parse((await vault.read(setting)).split('\n')[1]);
+			const dataBefore = await vault.read(vault.getFileByPath(saved.path));
+			await ack(false,'a'.repeat(32));
+			assert.equal(control.hidden,false);
+			assert.equal(control.textContent,'暂停定时');
+			const sync = host.querySelector<HTMLElement>('.gvkit-sync-status')!;
+			sync.dataset.state='disconnected';
+			control.click(); assert.deepEqual(await readRequest(),{});
+			sync.dataset.state='synced';
+			control.click(); control.click();
+			await waitFor(() => !view.submittingSchedule && !view.readingDirector);
+			assert.equal(control.disabled,true); assert.equal(control.textContent,'暂停待确认');
+			assert.doesNotMatch(bar.textContent!,/定时已暂停/);
+			assert.equal((await readRequest()).base,'a'.repeat(32));
+			assert.equal((await readRequest()).paused,true);
+			await ack(true,'b'.repeat(32));
+			assert.match(bar.textContent!,/定时已暂停/);
+			assert.equal(control.textContent,'恢复定时');
+			control.click(); await waitFor(() => !view.submittingSchedule && !view.readingDirector);
+			assert.equal((await readRequest()).base,'b'.repeat(32));
+			assert.equal((await readRequest()).paused,false);
+			assert.equal(control.textContent,'恢复待确认');
+			await ack(false,'c'.repeat(32)); assert.equal(control.textContent,'暂停定时');
+			assert.equal(await vault.read(vault.getFileByPath(saved.path)),dataBefore);
+			await vault.process(setting, () => '同名笔记');
+			control.click(); await waitFor(() => !view.submittingSchedule && !view.readingDirector);
+			assert.equal(await vault.read(setting),'同名笔记'); assert.equal(control.disabled,true);
+			await vault.process(statusFile, () => statusBefore);
+			await view.refreshDirector();
 			await view.select(grand);
 			view.currentPane.title.value = '取消交办时保留已写标题';
 			const menuCount = window.menus?.length ?? 0;
