@@ -22,7 +22,7 @@ export function directorySnapshot(folder: TFolder, automatic = false): NavFolder
   return { path: folder.path === '/' ? '' : folder.path, name: folder.name, children: items(folder, depth <= 1) };
 }
 
-export type IndexChange = 'new-folder' | 'new-file' | 'refresh';
+export type IndexChange = 'new-folder' | 'new-file' | 'index-open' | 'refresh';
 
 export class IndexNavigationStore {
   private pending = new Map<string, Promise<{ file: TFile; source: string }>>();
@@ -82,7 +82,7 @@ export class IndexNavigationStore {
     if (!(abstract instanceof TFile)) throw new Error('Index 路径不是 Markdown 文件：' + indexPath);
     const original = await this.app.vault.read(abstract);
     const marked = original.includes(AUTO_FILES);
-    const auto = marked || trigger === 'new-file';
+    const auto = marked || trigger === 'new-file' || trigger === 'index-open';
     if (trigger !== 'view' && !auto) return { file: abstract, source: original };
     const markdown = render(auto);
     const merge = (source: string) => {

@@ -90,11 +90,18 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
     const openedFiles: string[] = [];
     let creator: ((leaf: any) => any) | null = null;
     let view: any;
+    let reveals = 0;
+    let openFile!: (file: any) => Promise<void> | undefined;
     const workspace = {
+      on(event: string, callback: typeof openFile) {
+        assert.equal(event, 'file-open');
+        openFile = callback;
+      },
+      getActiveFile: () => null,
       onLayoutReady: (ready: () => void) => ready(),
       getLeavesOfType: (kind: string) => kind === INDEX_NAV_VIEW && view ? [navLeaf] : [],
       getLeaf: () => view ? ({ openFile: async (f: any) => { openedFiles.push(f.path); } }) : navLeaf,
-      revealLeaf: async () => {},
+      revealLeaf: async () => { reveals++; },
       getActiveViewOfType: () => null,
     };
     const app = {
@@ -142,6 +149,19 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
       assert.ok(result.includes(link), name + ' 缺少新建章节链接');
       assert.equal(entries.has(dir + '/index.md'), name === 'index.md');
     }
+    await folder('离线');
+    const manualIndex = await vault.create('离线/Index.md', '# 手写内容');
+    const missed = await vault.create('离线/漏收.md', '');
+    await openFile(missed);
+    assert.equal(await vault.read(manualIndex), '# 手写内容');
+    await openFile(manualIndex);
+    assert.match(await vault.read(manualIndex), /# 手写内容[\s\S]*漏收.md/);
+    await vault.create('离线/附件.png', '');
+    await openFile(manualIndex);
+    const repaired = await vault.read(manualIndex);
+    assert.ok(repaired.includes('[[离线/附件.png|附件.png]]'));
+    await openFile(manualIndex);
+    assert.equal(await vault.read(manualIndex), repaired);
     const rootIndex = await vault.create('index.md', '# 首页\n');
     emitCreate(await vault.create('第2章.md', ''));
     for (let i = 0; i < 80 && !(await vault.read(rootIndex)).includes('第2章'); i++)
@@ -185,6 +205,7 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
     await until(() => openedFiles.length === 1);
     assert.deepEqual(openedFiles, ['栏目/项目/说明.md']);
     ribbons[0]!();
+    await until(() => reveals === 3);
     await until(() => Boolean(view.contentEl.querySelector('[data-href="栏目/项目/说明.md"]')));
     assert.equal(view.getState().folderPath, '栏目/项目');
     assert.ok(view.contentEl.querySelector('.gvkit-index-auto'));

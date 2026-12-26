@@ -148,11 +148,18 @@ export function registerIndexNavigation(plugin: Plugin): void {
   const store = new IndexNavigationStore(plugin.app);
   plugin.app.workspace.onLayoutReady(() => {
     const update = (folder: TFolder, trigger: IndexChange = 'refresh') => {
-      void store.update(folder, trigger).catch(error => {
+      return store.update(folder, trigger).catch(error => {
         console.error('gvkit: index update', folder.path, error);
         new Notice('目录索引更新出错，请在网站式导航中重新打开该目录');
       });
     };
+    const checkIndex = async (file: TFile | null): Promise<void> => {
+      if (file?.parent && file.name.toLowerCase() === 'index.md') {
+        await update(file.parent, 'index-open');
+      }
+    };
+    plugin.registerEvent(plugin.app.workspace.on('file-open', checkIndex));
+    checkIndex(plugin.app.workspace.getActiveFile());
     plugin.registerEvent(plugin.app.vault.on('create', entry => {
       if (entry instanceof TFolder) update(entry, 'new-folder');
       if (entry.parent && entry.name.toLowerCase() !== 'index.md') update(entry.parent, entry instanceof TFile ? 'new-file' : 'refresh');
