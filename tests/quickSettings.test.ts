@@ -4,13 +4,13 @@ import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { Window } from 'happy-dom';
 
-const bundle = await build({ stdin: { contents: "export * from './src/quickSettings'; export { PublishSettings } from './src/publishSettings'; export { TFile, Notice } from 'obsidian';", resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', write: false,
+const bundle = await build({ stdin: { contents: "export * from './src/quickSettings'; export { IndexNavigationStore } from './src/indexNavigationStore'; export { PublishSettings } from './src/publishSettings'; export { TFile, TFolder, Notice } from 'obsidian';", resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', write: false,
 	plugins: [{ name: 'obsidian-adapter', setup(b) {
 		b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'test' }));
 		b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: 'export class Modal {} export class Notice {static messages=[];constructor(text){Notice.messages.push(text)}} export class TFile {} export class TFolder {} export const getFrontMatterInfo=()=>({}); export const parseYaml=JSON.parse; export const stringifyYaml=JSON.stringify;'  }));
 	} }],
 });
-const { PublishSettings, renderQuickSettings, DocumentQuickSettings, TFile, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles![0]!.contents).toString('base64'));
+const { PublishSettings, renderQuickSettings, DocumentQuickSettings, IndexNavigationStore, TFile, TFolder, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles![0]!.contents).toString('base64'));
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test('real voice list arrives late; choices persist through existing queue without altering other settings', async () => {
@@ -157,31 +157,70 @@ test('Index chapter action on mobile and desktop uses only the current folder an
 		const note = (name: string) => Object.assign(new TFile(), { name, path: prefix + name, extension: 'md' });
 		const children = [note('第10章.md'), note('第12章草稿.md'), { name: '第20章.md' }];
 		const calls: string[] = [];
-		const file = Object.assign(note('Index.md'), { parent: { children }, vault: {
+		const folder = Object.assign(new TFolder(), { path: prefix.slice(0, -1) || '/', children });
+		const file = Object.assign(note('Index.md'), { parent: folder });
+		children.push(file);
+		let disk = '---\ngvid: fixed\n---\n# 手写前言\n';
+		let live = disk + (mobile ? '正在输入\n' : '');
+		let resume!: () => void;
+		const saving = new Promise<void>(resolve => { resume = resolve; });
+		const vault = {
+			getRoot: () => folder,
+			getAbstractFileByPath: (path: string) => path === folder.path ? folder : path === file.path ? file : null,
+			async read() { return disk; },
+			async process(_file: unknown, fn: (src: string) => string) {
+				await saving;
+				return disk = fn(disk);
+			},
 			async create(path: string, text: string) {
 				calls.push(path);
 				if (calls.length === 3) throw new Error('busy');
 				assert.equal(text, '');
-				children.push(note(path.slice(prefix.length)));
+				const created = Object.assign(note(path.slice(prefix.length)), { parent: folder });
+				children.push(created);
+				return created; // no create event
 			},
-		} });
+		};
 		const view = { file, getViewType: () => 'markdown',
+			getMode: () => mobile ? 'source' : 'preview', data: disk,
+			getViewData: () => live,
+			setViewData(text: string, clear: boolean) { assert.equal(clear, false); live = text; },
+			editor: {
+				getValue: () => live, offsetToPos: (n: number) => n,
+				replaceRange(text: string, from: number, to: number) { live = live.slice(0, from) + text + live.slice(to); },
+			},
+			async save() { await saving; this.data = disk = live; },
 			addAction(icon: string, title: string, click: () => void) {
 				const b = win.document.createElement('button');
 				b.id = icon; b.title = title; b.onclick = click; actions.prepend(b); return b;
 			} };
 		const leaf = { view };
-		const manager = new DocumentQuickSettings({ isMobile: mobile, getLeaves: () => [leaf] });
+		const store = new IndexNavigationStore({ vault, workspace: { getLeavesOfType: () => [leaf] } });
+		const manager = new DocumentQuickSettings({ isMobile: mobile, getLeaves: () => [leaf],
+			addChapter: (index: any) => store.addChapter(index) });
 		try {
 			manager.refresh(); manager.refresh();
 			assert.equal(actions.children.length, 2);
 			const button = actions.querySelector('button#book-plus')!;
+			const previous = Notice.messages.length;
 			button.click(); button.click(); await settle();
+			assert.equal(button.getAttribute('aria-busy'), 'true');
+			assert.equal(Notice.messages.length, previous);
+			assert.equal(calls.length, 1);
+			if (mobile) assert.ok(live.includes('第1章.md|第1章'));
+			resume(); await settle();
 			assert.equal(Notice.messages.at(-1), '已创建第1章');
+			assert.ok(live.includes('第1章.md|第1章'));
+			assert.equal(live, disk);
+			if (mobile) assert.ok(disk.includes('正在输入'));
+			assert.ok(disk.includes('gvid: fixed'));
 			button.click(); await settle();
 			button.click(); await settle();
 			assert.match(Notice.messages.at(-1), /第12章出错/);
 			button.click(); await settle();
+			assert.ok(live.includes('第11章.md|第11章'));
+			assert.ok(live.includes('第12章.md|第12章'));
+			assert.equal(live, disk);
 			assert.deepEqual(calls, [1, 11, 12, 12].map(n => prefix + '第' + n + '章.md'));
 			view.file = note('正文.md'); manager.refresh();
 			assert.equal(actions.children.length, 1);

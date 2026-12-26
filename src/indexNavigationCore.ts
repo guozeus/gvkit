@@ -1,3 +1,4 @@
+import { parser } from '@lezer/markdown';
 import { createGvid, insertGvidPreservingSource } from './fileIdCore';
 
 export const INDEX_NAV_START = '<!-- GVKit:INDEX-NAV:START -->';
@@ -42,7 +43,8 @@ function sortItems(items: NavItem[]): NavItem[] {
 export const AUTO_FILES = '<!-- GVKit:AUTO-FILES -->';
 
 export function navigationMarkdown(folder: NavFolder, automatic = false): string {
-  const children = sortItems(folder.children);
+  const children = sortItems(folder.children.filter(item =>
+    automatic || item.kind === 'folder' || /\.md$/i.test(item.name)));
   const directories = children.filter(child => child.kind === 'folder');
   const files = children.filter(child => child.kind === 'file');
   const depth = folder.path && folder.path !== '/' ? folder.path.split('/').length : 0;
@@ -73,39 +75,86 @@ export function navigationMarkdown(folder: NavFolder, automatic = false): string
   return lines.concat(INDEX_NAV_END).join('\n');
 }
 
-function markersValid(source: string): { begin: number; finish: number } | null {
-  const starts = source.split(INDEX_NAV_START).length - 1;
-  const ends = source.split(INDEX_NAV_END).length - 1;
-  if (starts === 0 && ends === 0) return null;
-  if (starts !== 1 || ends !== 1) throw new Error('Index 自动导航标记不完整或重复：未修改原文');
-  const begin = source.indexOf(INDEX_NAV_START), finish = source.indexOf(INDEX_NAV_END);
-  if (finish < begin + INDEX_NAV_START.length) throw new Error('Index 自动导航标记顺序错误：未修改原文');
-  return { begin, finish: finish + INDEX_NAV_END.length };
-}
+export class IndexBoundaryError extends Error {}
 
-function withGvid(source: string, gvid: string): string {
-  // Existing GVID and the whole existing YAML block are preserved byte-for-byte.
-  const frontmatter = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
-  if (frontmatter && /(?:^|\r?\n)gvid[ \t]*:/m.test(frontmatter[1] ?? '')) return source;
-  return insertGvidPreservingSource(source, gvid, Boolean(frontmatter));
-}
+const frontmatter = /^(?:\uFEFF)?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/;
 
-export function mergeIndexNavigation(source: string, markdown: string, gvid: string): string {
-  const marks = markersValid(source);
-  if (marks) {
-    const updated = source.slice(0, marks.begin) + markdown + source.slice(marks.finish);
-    // Only a missing identity is added; existing frontmatter / manual body is untouched.
-    return withGvid(updated, gvid);
+interface Region { begin: number; finish: number; automatic: boolean }
+
+// Only standalone, non-literal lines can delimit generated content.
+function indexRegion(source: string, folder?: NavFolder): Region | null {
+  if (!source.includes('<!-- GVKit:')) return null;
+  const body = frontmatter.exec(source)?.[0].length ?? 0;
+  const code: [number, number][] = [];
+  if (/```|~~~/.test(source)) {
+    parser.parse(source).iterate({ enter(node) {
+      if (node.name === 'FencedCode') code.push([node.from, node.to]);
+    } });
   }
-  const identified = withGvid(source, gvid);
-  const separator = !identified ? '' : identified.endsWith('\n\n') ? '' : identified.endsWith('\n') ? '\n' : '\n\n';
-  return identified + separator + markdown + '\n';
+  const marks = [...source.matchAll(/^<!-- GVKit:(?:INDEX-NAV:(?:START|END)|AUTO-FILES) -->$/gm)]
+    .filter(m => m.index! >= body && !code.some(([from, to]) => from <= m.index! && m.index! < to));
+  if (!marks.length) return null;
+  const start = marks.find(m => m[0] === INDEX_NAV_START)?.index;
+  const auto = marks.find(m => m[0] === AUTO_FILES)?.index;
+  const end = marks.find(m => m[0] === INDEX_NAV_END)?.index;
+  if (marks.length !== new Set(marks.map(m => m[0])).size ||
+      (start !== undefined && marks[0]!.index !== start) ||
+      (end !== undefined && marks[marks.length - 1]!.index !== end)) {
+    throw new IndexBoundaryError('Index 自动导航标记重复或乱序');
+  }
+  if (start !== undefined && end !== undefined) {
+    return { begin: start, finish: end + INDEX_NAV_END.length, automatic: auto !== undefined };
+  }
+
+  // A deleted header can leave just the closing comment. Recover only contiguous
+  // rows of exact links we can regenerate from this folder, never a guessed span.
+  if (folder) {
+    const links = new Set(folder.children.filter(item => item.kind === 'file').map(wikiLink));
+    const isRow = (line: string) => {
+      const cells = line.split('　');
+      return line === '此目录暂无文件。' || (cells.length <= 3 && cells.every(cell => links.has(cell)));
+    };
+    const from = auto === undefined ? body : auto + AUTO_FILES.length;
+    const rows = [...source.slice(from, end).matchAll(/^[^\r\n]+/gm)];
+    if (end !== undefined) rows.reverse();
+    let edge: number | undefined;
+    for (const row of rows) {
+      if (!isRow(row[0])) break;
+      edge = from + row.index! + (end === undefined ? row[0].length : 0);
+    }
+    if (edge !== undefined && end !== undefined &&
+        (auto === undefined || !source.slice(from, edge).trim())) {
+      return { begin: auto ?? edge, finish: end + INDEX_NAV_END.length, automatic: true };
+    }
+    if (edge !== undefined && end === undefined && auto !== undefined &&
+        (start === undefined || !source.slice(start + INDEX_NAV_START.length, auto).trim())) {
+      return { begin: start ?? auto, finish: edge, automatic: true };
+    }
+  }
+  throw new IndexBoundaryError('Index 自动导航标记不完整');
+}
+
+export type IndexMode = 'automatic' | 'view' | 'refresh';
+
+export function mergeIndexNavigation(source: string, folder: NavFolder, mode: IndexMode, gvid: string): string {
+  const marks = indexRegion(source, folder);
+  if (mode === 'refresh' && !marks?.automatic) return source;
+  const automatic = mode === 'automatic' || Boolean(marks?.automatic);
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const block = navigationMarkdown(folder, automatic).replace(/\n/g, newline);
+  const separator = !source || source.endsWith(newline + newline) ? '' : source.endsWith(newline) ? newline : newline + newline;
+  const updated = marks
+    ? source.slice(0, marks.begin) + block + source.slice(marks.finish)
+    : source + separator + block + newline;
+  const yaml = frontmatter.exec(updated);
+  if (yaml && /^(?:gvid|"gvid"|'gvid')[ \t]*:/m.test(yaml[1] ?? '')) return updated;
+  return insertGvidPreservingSource(updated, gvid, Boolean(yaml));
 }
 
 export function freshGvid(): string { return createGvid(); }
 
 export function splitIndexSource(source: string): { before: string; auto: string; after: string } {
-  const marks = markersValid(source);
+  const marks = indexRegion(source);
   if (!marks) return { before: source, auto: '', after: '' };
   return {
     before: source.slice(0, marks.begin),
@@ -115,5 +164,5 @@ export function splitIndexSource(source: string): { before: string; auto: string
 }
 
 export function stripFrontmatter(source: string): string {
-  return source.replace(/^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '');
+  return source.replace(frontmatter, '');
 }

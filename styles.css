@@ -397,7 +397,8 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-quick-settings p:empty { display: none; }
 .gvkit-quick-settings select,
 .gvkit-quick-settings input,
-.gvkit-quick-settings-action { touch-action: manipulation; }
+.gvkit-quick-settings-action, .gvkit-chapter-action { touch-action: manipulation; }
+.gvkit-chapter-action[aria-busy="true"] { cursor: progress; opacity: .45; transition: opacity .1s .3s; }
 
 /* GVKit website-like Index view only; existing Markdown and Arrange styling remain unchanged. */
 .gvkit-index-view { display: flex; flex-direction: column; min-width: 0; height: 100%; overflow: hidden; }

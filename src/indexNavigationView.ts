@@ -2,8 +2,8 @@ import {
   ItemView, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Notice, Plugin, TFile, TFolder,
   type ViewStateResult, type WorkspaceLeaf,
 } from 'obsidian';
-import { IndexNavigationStore, type IndexChange } from './indexNavigationStore';
-import { indexPathForFolder, splitIndexSource, stripFrontmatter } from './indexNavigationCore';
+import { IndexNavigationStore, indexProblem, type IndexChange } from './indexNavigationStore';
+import { splitIndexSource, stripFrontmatter } from './indexNavigationCore';
 
 export const INDEX_NAV_VIEW = 'gvkit-index-navigation';
 
@@ -62,6 +62,7 @@ export class IndexNavigationView extends ItemView {
   async navigate(folderPath: string, remember = true): Promise<void> {
     if (!this.store.getFolder(folderPath)) { new Notice('目录不存在：' + folderPath); return; }
     if (remember && this.folderPath !== folderPath) this.history.push(this.folderPath);
+    if (this.folderPath !== folderPath) this.currentIndexPath = '';
     this.folderPath = folderPath;
     await this.refresh();
   }
@@ -90,22 +91,24 @@ export class IndexNavigationView extends ItemView {
       if (stripFrontmatter(before).trim()) {
         await MarkdownRenderer.render(this.app, stripFrontmatter(before), this.body.createDiv({ cls: 'gvkit-index-manual' }), file.path, child);
       }
+      if (this.requestNumber !== request) return;
       if (auto) {
         await MarkdownRenderer.render(this.app, auto, this.body.createDiv({ cls: 'gvkit-index-auto' }), file.path, child);
       }
+      if (this.requestNumber !== request) return;
       if (after.trim()) {
         await MarkdownRenderer.render(this.app, after, this.body.createDiv({ cls: 'gvkit-index-manual' }), file.path, child);
       }
     } catch (error) {
       if (this.requestNumber !== request) return;
       this.body.empty();
-      this.body.createEl('p', { text: error instanceof Error ? error.message : '目录页面打开出错，请重试' });
-      new Notice('GVKit Index 导航未能打开；原文件未被清除');
+      this.body.createEl('p', { text: indexProblem('view', error) });
     }
   }
 
   private async openNativeIndex(): Promise<void> {
-    const file = this.app.vault.getAbstractFileByPath(indexPathForFolder(this.folderPath));
+    if (!this.currentIndexPath) return;
+    const file = this.app.vault.getAbstractFileByPath(this.currentIndexPath);
     if (file instanceof TFile) await this.openNativeFile(file);
   }
 
@@ -144,30 +147,34 @@ export class IndexNavigationView extends ItemView {
   }
 }
 
-export function registerIndexNavigation(plugin: Plugin): void {
+export function registerIndexNavigation(plugin: Plugin): IndexNavigationStore {
   const store = new IndexNavigationStore(plugin.app);
   plugin.app.workspace.onLayoutReady(() => {
-    const update = (folder: TFolder, trigger: IndexChange = 'refresh') => {
-      return store.update(folder, trigger).catch(error => {
-        console.error('gvkit: index update', folder.path, error);
-        new Notice('目录索引更新出错，请在网站式导航中重新打开该目录');
-      });
-    };
-    const checkIndex = async (file: TFile | null): Promise<void> => {
-      if (file?.parent && file.name.toLowerCase() === 'index.md') {
-        await update(file.parent, 'index-open');
-      }
+    const update = (folder: TFolder, trigger: IndexChange = 'refresh', target?: TFile, added?: TFile) =>
+      store.update(folder, trigger, target, added).catch(error => { new Notice(indexProblem(trigger, error)); });
+    const checkIndex = (file: TFile | null) => {
+      if (file?.parent && /^index\.md$/i.test(file.name)) return update(file.parent, 'index-open', file);
+      return;
     };
     plugin.registerEvent(plugin.app.workspace.on('file-open', checkIndex));
     checkIndex(plugin.app.workspace.getActiveFile());
     plugin.registerEvent(plugin.app.vault.on('create', entry => {
-      if (entry instanceof TFolder) update(entry, 'new-folder');
-      if (entry.parent && entry.name.toLowerCase() !== 'index.md') update(entry.parent, entry instanceof TFile ? 'new-file' : 'refresh');
+      if (store.isCreatingChapter(entry.path)) return;
+      if (entry instanceof TFolder) void update(entry, 'new-folder');
+      if (entry.parent && !/^index\.md$/i.test(entry.name)) {
+        if (entry instanceof TFile) void update(entry.parent, 'new-file', undefined, entry);
+        else void update(entry.parent);
+      }
     }));
-    // Obsidian creates an untitled note or folder before the user names it.
-    plugin.registerEvent(plugin.app.vault.on('rename', entry => {
-      if (entry instanceof TFolder) update(entry);
-      if (entry.parent && entry.name.toLowerCase() !== 'index.md') update(entry.parent);
+    // A rename can also move a file out of an indexed directory.
+    plugin.registerEvent(plugin.app.vault.on('rename', (entry, oldPath) => {
+      const oldFolder = store.getFolder(oldPath.substring(0, oldPath.lastIndexOf('/')));
+      if (oldFolder && oldFolder !== entry.parent) void update(oldFolder);
+      if (entry instanceof TFolder) void update(entry);
+      if (entry.parent && !/^index\.md$/i.test(entry.name)) void update(entry.parent);
+    }));
+    plugin.registerEvent(plugin.app.vault.on('delete', entry => {
+      if (entry.parent && !/^index\.md$/i.test(entry.name)) void update(entry.parent);
     }));
   });
   let lastFolder = '';
@@ -188,4 +195,5 @@ export function registerIndexNavigation(plugin: Plugin): void {
     } });
   plugin.addCommand({ id: 'return-index-navigation', name: '返回最近网站目录',
     callback: () => { void open(lastFolder); } });
+  return store;
 }

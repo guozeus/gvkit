@@ -112,27 +112,6 @@ export class QuickSettingsModal extends Modal {
 	onClose(): void { this.closed = true; this.cleanup?.(); this.cleanup = null; this.contentEl.replaceChildren(); }
 }
 
-async function addChapter(index: TFile): Promise<void> {
-	const folder = index.parent;
-	if (!folder) return;
-	let first = false, highest = 0;
-	for (const file of folder.children) {
-		if (!(file instanceof TFile)) continue;
-		const match = /^第([1-9]\d*)章\.md$/i.exec(file.name);
-		if (!match) continue;
-		const number = Number(match[1]);
-		if (number === 1) first = true;
-		highest = Math.max(highest, number);
-	}
-	const name = `第${first ? highest + 1 : 1}章`;
-	try {
-		await index.vault.create(index.path.slice(0, -index.name.length) + name + '.md', '');
-		new Notice(`已创建${name}`);
-	} catch {
-		new Notice(`创建${name}出错，请检查目录后重试`);
-	}
-}
-
 interface Entry { chapter?: HTMLElement; view: MarkdownView; button: HTMLElement; modeButton: HTMLElement | null }
 
 export class DocumentQuickSettings {
@@ -141,6 +120,7 @@ export class DocumentQuickSettings {
 	constructor(private host: {
 		getLeaves(): WorkspaceLeaf[];
 		isMobile: boolean;
+		addChapter(index: TFile): Promise<string>;
 		openSettings(view: MarkdownView): void;
 	}) {}
 
@@ -170,9 +150,10 @@ export class DocumentQuickSettings {
 					if (this.entries.get(leaf)?.chapter !== button || leaf.view !== view ||
 						!file || !/^index\.md$/i.test(file.name) || button.hasAttribute('aria-busy')) return;
 					button.setAttribute('aria-busy', 'true');
-					try { await addChapter(file); }
+					try { new Notice(await this.host.addChapter(file)); }
 					finally { button.removeAttribute('aria-busy'); }
 				});
+				button.classList.add('gvkit-chapter-action');
 				entry.chapter = button;
 			} else if (!isIndex && entry.chapter) {
 				entry.chapter.remove();

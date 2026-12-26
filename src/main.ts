@@ -223,7 +223,7 @@ export default class GvkitPlugin extends Plugin {
 			delete (this.app as typeof this.app & { gvkitSettingsDraft?: GvkitSettingsDraft }).gvkitSettingsDraft;
 			delete (this.app as typeof this.app & { gvkitReadAloudResume?: ReadAloudResume }).gvkitReadAloudResume;
 		});
-		registerIndexNavigation(this);
+		const indexNavigation = registerIndexNavigation(this);
 		const embeds = new ReadAloudEmbeds(this.app);
 		this.register(() => embeds.destroy());
 		this.registerEvent(this.app.metadataCache.on('changed', (file, data, cache) => {
@@ -312,7 +312,7 @@ export default class GvkitPlugin extends Plugin {
 		this.registerStyleCommands();
 		this.registerBlockLinkCommands();
 		this.registerEditorExtension(gvkitEditorDecorations(editorLivePreviewField));
-		void this.initializeDocumentActions(arrange.store);
+		void this.initializeDocumentActions(arrange.store, indexNavigation);
 
 		// Register reading-view support during plugin load, but keep the callback
 		// cheap: actual gvkit DOM conversion only happens after a rendered section
@@ -428,7 +428,7 @@ export default class GvkitPlugin extends Plugin {
 			legacy, title: file.basename, content, sourceRevision };
 	}
 
-	private async initializeDocumentActions(arrangeStore: ArrangeStore): Promise<void> {
+	private async initializeDocumentActions(arrangeStore: ArrangeStore, indexNavigation: ReturnType<typeof registerIndexNavigation>): Promise<void> {
 		try {
 			const settings = this.publishSettings;
 			if (!settings) return;
@@ -437,6 +437,7 @@ export default class GvkitPlugin extends Plugin {
 			// A hidden settings tab consumes the draft when it is next displayed.
 			if (!this.publishLifecycleActive) return;
 			const quickSettings = new DocumentQuickSettings({
+				addChapter: file => indexNavigation.addChapter(file),
 				getLeaves: () => this.app.workspace.getLeavesOfType('markdown'),
 				isMobile: Platform.isMobile,
 				openSettings: view => {

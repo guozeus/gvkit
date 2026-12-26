@@ -80,6 +80,7 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
         const current = await vault.read(file);
         const updated = fn(current);
         if (updated !== current) await writeFile(join(root, file.path), updated);
+        return updated;
       },
     };
     await folder('栏目');
@@ -125,7 +126,7 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
       addCommand: (command: any) => { commands.set(command.id, command.callback); },
       addRibbonIcon: (_icon: string, _name: string, callback: () => void) => { ribbons.push(callback); },
     };
-    registerIndexNavigation(plugin as any);
+    const store = registerIndexNavigation(plugin as any);
     const until = async (check: () => boolean) => {
       for (let i = 0; i < 80; i++) {
         if (check()) return;
@@ -134,6 +135,72 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
       assert.ok(check(), 'async interaction must complete');
     };
     const emitCreate = (entry: any) => vaultCallbacks.create.forEach(cb => cb(entry));
+    // Actual legacy shape: two links followed by a closing marker, no heading or opening markers.
+    const book = await folder('稿');
+    const firstRow = '[[稿/第1章.md|第1章]]　[[稿/第2章.md|第2章]]';
+    const intro = '---\ngvid: fixed\n---\n\n';
+    const orphan = intro + firstRow + '\n\n<!-- GVKit:INDEX-NAV:END -->\n';
+    const broken = await vault.create('稿/index.md', orphan);
+    for (const n of [1, 2, 3]) await vault.create('稿/第' + n + '章.md', '');
+    await openFile(broken);
+    const fixed = await vault.read(broken);
+    assert.ok(fixed.startsWith(intro));
+    assert.ok(fixed.includes(firstRow + '　[[稿/第3章.md|第3章]]'));
+    assert.equal(fixed.match(/\[\[/g)?.length, 3);
+    assert.doesNotMatch(fixed, /目录导航/);
+
+    // The native create event may fire inside create(). It must not take a second
+    // write path or delay the result past the chapter action.
+    const create = vault.create;
+    vault.create = async (path, contents) => {
+      const created = await create(path, contents);
+      emitCreate(created);
+      return created;
+    };
+    await writeFile(join(root, broken.path), orphan);
+    assert.equal(await store.addChapter(broken), '已创建第4章');
+    assert.ok((await vault.read(broken)).includes('第3章]]\n\n[[稿/第4章.md|第4章]]'));
+    vault.create = create;
+
+    const originalProcess = vault.process;
+    let releaseWrite!: () => void, entered!: () => void;
+    const blocked = new Promise<void>(resolve => { releaseWrite = resolve; });
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    vault.process = async (file, fn) => {
+      const result = await originalProcess(file, fn);
+      entered(); await blocked;
+      return result;
+    };
+    emitCreate(await vault.create('稿/插图.png', ''));
+    await started;
+    const adding = store.addChapter(broken);
+    await until(() => entries.has('稿/第5章.md'));
+    releaseWrite();
+    assert.equal(await adding, '已创建第5章');
+    vault.process = originalProcess;
+    const latest = await vault.read(broken);
+    assert.ok(latest.includes('插图.png') && latest.includes('第5章.md'));
+    let renamed = false, removed = false;
+    vault.process = async (file, fn) => {
+      const result = await originalProcess(file, fn);
+      if (result.includes('封面.png')) renamed = true;
+      else if (renamed) removed = true;
+      return result;
+    };
+    const moved = entries.get('稿/插图.png');
+    const oldPath = moved.path;
+    entries.delete(oldPath);
+    moved.name = '封面.png'; moved.path = '稿/封面.png'; entries.set(moved.path, moved);
+    for (const callback of vaultCallbacks.rename) (callback as any)(moved, oldPath);
+    await until(() => renamed);
+    assert.ok((await vault.read(broken)).includes('封面.png'));
+    assert.ok(!(await vault.read(broken)).includes('插图.png'));
+    entries.delete(moved.path);
+    book.children.splice(book.children.indexOf(moved), 1);
+    for (const callback of vaultCallbacks.delete) callback(moved);
+    await until(() => removed);
+    vault.process = originalProcess;
+    assert.ok(!(await vault.read(broken)).includes('封面.png'));
     for (const name of ['index.md', 'Index.md']) {
       const dir = '书-' + name;
       await folder(dir);
@@ -218,6 +285,11 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
     for (const callback of vaultCallbacks.modify ?? []) callback(index);
     await until(() => view.contentEl.textContent.includes('人工追加的说明'));
     assert.equal(await vault.read(entries.get('栏目/项目/说明.md')), '# 原生文档');
+    await view.navigate('离线');
+    const edit = [...view.contentEl.querySelectorAll('button')].find(button => button.textContent === '编辑本页 Index');
+    edit.click();
+    await until(() => openedFiles.length === 2);
+    assert.equal(openedFiles[1], '离线/Index.md');
   } finally {
     (globalThis as any).document = prior.document;
     (globalThis as any).HTMLAnchorElement = prior.HTMLAnchorElement;

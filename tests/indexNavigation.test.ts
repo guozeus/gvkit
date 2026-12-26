@@ -62,6 +62,7 @@ test('real temporary Vault: missing / blank / human-written Index, lazy child, G
         const old = await vault.read(file);
         const updated = transform(old);
         if (old !== updated) await writeFile(join(root, file.path), updated);
+        return updated;
       },
     };
     const store = new IndexNavigationStore({ vault } as any);
@@ -119,6 +120,61 @@ test('real temporary Vault: missing / blank / human-written Index, lazy child, G
     assert.match(sync.source, /新增文档/);
     assert.match(sync.source, /# 更新后的人工介绍/);
     assert.equal(await vault.read(entries.get('旧人工/普通笔记.md')), beforeOther);
+
+    // Opening an old page with only the END comment must repair existing rows
+    // in place, including when a missing chapter sorts in the middle.
+    const book = await makeFolder('书');
+    const header = '\uFEFF---\r\ngvid: fixed\r\ntags: [书]\r\n---\r\n手写前言\r\n\r\n';
+    const end = '<!-- GVKit:INDEX-NAV:END -->';
+    const footer = '\r\n手写结尾\r\n';
+    const link = (n: number) => '[[书/第' + n + '章.md|第' + n + '章]]';
+    const damaged = header + link(1) + '　' + link(3) + '\r\n\r\n' + end + footer;
+    const index = await vault.create('书/Index.md', damaged);
+    for (const n of [1, 3, 2]) await vault.create('书/第' + n + '章.md', '正文');
+    await store.update(book, 'index-open', index);
+    const repaired = await vault.read(index);
+    assert.ok(repaired.startsWith(header));
+    assert.ok(repaired.endsWith(end + footer));
+    assert.equal(splitIndexSource(repaired).auto, [1, 2, 3].map(link).join('　'));
+    const writes = processed;
+    await store.update(book, 'index-open', index);
+    assert.equal(processed, writes);
+    assert.equal(entries.has('书/index.md'), false);
+
+    // An editor deleting the last hidden comment must not cost the next chapter.
+    await writeFile(join(root, index.path), repaired.replace(end, ''));
+    assert.equal(await store.addChapter(index), '已创建第4章');
+    const fourth = await vault.read(index);
+    assert.ok(fourth.startsWith(header) && fourth.endsWith(footer));
+    assert.equal(splitIndexSource(fourth).auto, [1, 2, 3].map(link).join('　') + '\r\n\r\n' + link(4));
+    assert.equal(await vault.read(entries.get('书/第1章.md')), '正文');
+
+    // Even when an index cannot be written, keep the chapter and allow a retry
+    // via the original index-open path, without creating another chapter.
+    const ambiguous = header + '不能猜这行的归属\r\n' + end + footer;
+    await writeFile(join(root, index.path), ambiguous);
+    assert.match(await store.addChapter(index), /已创建第5章，索引标记异常/);
+    assert.equal(await vault.read(index), ambiguous);
+    assert.equal(await vault.read(entries.get('书/第5章.md')), '');
+    await writeFile(join(root, index.path), fourth);
+    await store.update(book, 'index-open', index);
+    assert.ok((await vault.read(index)).includes(link(5)));
+    assert.equal(entries.has('书/第6章.md'), false);
+    for (const duplicate of [fourth + end, end + '\n' + fourth]) {
+      await writeFile(join(root, index.path), duplicate);
+      await assert.rejects(store.update(book, 'index-open', index), /标记重复或乱序/);
+      assert.equal(await vault.read(index), duplicate);
+    }
+    const example = '~~~md\n<!-- GVKit:INDEX-NAV:START -->\n保留代码\n' + end + '\n~~~\n';
+    await writeFile(join(root, index.path), example);
+    await store.update(book, 'index-open', index);
+    assert.ok((await vault.read(index)).includes(example));
+
+    for (const path of ['.隐藏', '安排', 'settings', 'settings/gvkit', 'settings/模板']) {
+      const dir = await makeFolder(path);
+      if (path !== 'settings') await store.update(dir, 'new-folder');
+      assert.equal(entries.has(path + '/index.md'), false);
+    }
 
     // A damaged marker must stop the write rather than overwriting manual content.
     const corrupt = sync.source.replace('<!-- GVKit:INDEX-NAV:END -->', '');

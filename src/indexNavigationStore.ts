@@ -1,6 +1,6 @@
-import { App, TFile, TFolder } from 'obsidian';
+import { type App, type MarkdownView, TFile, TFolder } from 'obsidian';
 import {
-  AUTO_FILES, freshGvid, indexPathForFolder, mergeIndexNavigation, navigationMarkdown,
+  freshGvid, IndexBoundaryError, indexPathForFolder, mergeIndexNavigation, type IndexMode,
   type NavFolder, type NavItem,
 } from './indexNavigationCore';
 
@@ -11,11 +11,11 @@ function visible(entry: TFile | TFolder, attachments: boolean): boolean {
   return true;
 }
 
-export function directorySnapshot(folder: TFolder, automatic = false): NavFolder {
+function directorySnapshot(folder: TFolder): NavFolder {
   const depth = folder.path && folder.path !== '/' ? folder.path.split('/').length : 0;
   const items = (dir: TFolder, preview: boolean): NavItem[] =>
     dir.children.filter((entry): entry is TFile | TFolder => entry instanceof TFile || entry instanceof TFolder)
-      .filter(entry => visible(entry, automatic && dir === folder)).map(entry => entry instanceof TFolder ? {
+      .filter(entry => visible(entry, dir === folder)).map(entry => entry instanceof TFolder ? {
         kind: 'folder' as const, name: entry.name, path: entry.path,
         ...(preview ? { children: items(entry, false) } : {}),
       } : { kind: 'file' as const, name: entry.name, path: entry.path });
@@ -23,9 +23,35 @@ export function directorySnapshot(folder: TFolder, automatic = false): NavFolder
 }
 
 export type IndexChange = 'new-folder' | 'new-file' | 'index-open' | 'refresh';
+interface IndexPage { file: TFile; source: string }
+
+function automaticFolder(folder: TFolder): boolean {
+  return !folder.path.split('/').some(part => part.startsWith('.')) &&
+    !/^(安排|settings\/(gvkit|模板))(\/|$)/.test(folder.path);
+}
+
+export function indexProblem(trigger: IndexChange | 'chapter' | 'view', error: unknown): string {
+  const boundary = error instanceof IndexBoundaryError;
+  console.error('gvkit: index', trigger, boundary ? 'boundaries' : 'read/write');
+  return boundary ? '索引标记异常，原文已保留，请检查源码' : '索引更新出错，请重新打开 Index';
+}
+
+function nextChapter(folder: TFolder): string {
+  let first = false, highest = 0;
+  for (const file of folder.children) {
+    if (!(file instanceof TFile)) continue;
+    const match = /^第([1-9]\d*)章\.md$/i.exec(file.name);
+    if (!match) continue;
+    const number = Number(match[1]);
+    if (number === 1) first = true;
+    highest = Math.max(highest, number);
+  }
+  return '第' + (first ? highest + 1 : 1) + '章';
+}
 
 export class IndexNavigationStore {
-  private pending = new Map<string, Promise<{ file: TFile; source: string }>>();
+  private pending = new WeakMap<TFolder, Promise<void>>();
+  private creatingChapters = new Set<string>();
   constructor(private app: App) {}
 
   getFolder(path: string): TFolder | null {
@@ -34,64 +60,116 @@ export class IndexNavigationStore {
     return file instanceof TFolder ? file : null;
   }
 
-  private findIndex(folder: TFolder) {
-    return this.app.vault.getAbstractFileByPath(indexPathForFolder(folder.path))
-      ?? folder.children.find(entry => entry instanceof TFile && /^index\.md$/i.test(entry.name))
-      ?? null;
+  private findIndex(folder: TFolder): TFile | null {
+    const index = this.app.vault.getAbstractFileByPath(indexPathForFolder(folder.path));
+    if (index instanceof TFile) return index;
+    return folder.children.find((entry): entry is TFile => entry instanceof TFile && /^index\.md$/i.test(entry.name)) ?? null;
   }
 
-  async update(folder: TFolder, trigger: IndexChange): Promise<void> {
-    if (folder.path.split('/').some(part => part.startsWith('.')) ||
-        /^(安排|settings\/(gvkit|模板))(\/|$)/.test(folder.path)) return;
-    // A file can arrive while the initial empty index is still being written.
-    const pending = this.pending.get(folder.path);
-    if (pending) await pending;
-    if (this.getFolder(folder.path) !== folder) return;
-    const index = this.findIndex(folder);
-    if (!index && trigger !== 'new-folder') return;
-    await this.open(folder.path, trigger);
+  // Each event must see the directory after the preceding write, including
+  // events arriving while an empty Index is being created. Errors do not stick.
+  private serial<T>(folder: TFolder, work: () => Promise<T>): Promise<T> {
+    const task = (this.pending.get(folder) ?? Promise.resolve()).then(work);
+    this.pending.set(folder, task.then(() => {}, () => {}));
+    return task;
   }
 
-  async open(path: string, trigger: 'view' | IndexChange = 'view'): Promise<{ file: TFile; source: string }> {
+  async open(path: string): Promise<IndexPage> {
     const folder = this.getFolder(path);
-    if (!folder) throw new Error('目录不存在：' + path);
-    const key = folder.path;
-    const existing = this.pending.get(key);
-    if (existing) return existing;
-    const task = this.ensure(folder, trigger);
-    this.pending.set(key, task);
-    try { return await task; }
-    finally { if (this.pending.get(key) === task) this.pending.delete(key); }
+    if (!folder) throw new Error('目录不存在');
+    return this.serial(folder, () => this.sync(folder, this.findIndex(folder), 'view'));
   }
 
-  private async ensure(folder: TFolder, trigger: 'view' | IndexChange): Promise<{ file: TFile; source: string }> {
-    const indexPath = indexPathForFolder(folder.path);
-    const render = (auto: boolean) => navigationMarkdown(directorySnapshot(folder, auto), auto);
+  async update(folder: TFolder, trigger: IndexChange, target?: TFile, added?: TFile): Promise<void> {
+    if (!automaticFolder(folder)) return;
+    await this.serial(folder, async () => {
+      if (!automaticFolder(folder) || this.getFolder(folder.path) !== folder) return;
+      const file = target ?? this.findIndex(folder);
+      if (!file && trigger !== 'new-folder') return;
+      const mode = trigger === 'new-file' || trigger === 'index-open' || !file ? 'automatic' : 'refresh';
+      await this.sync(folder, file, mode, added);
+    });
+  }
+
+  isCreatingChapter(path: string): boolean { return this.creatingChapters.has(path); }
+
+  async addChapter(index: TFile): Promise<string> {
+    const folder = index.parent;
+    if (!folder) return '目录不存在';
+    const name = nextChapter(folder);
+    const path = index.path.slice(0, -index.name.length) + name + '.md';
+    let chapter: TFile;
+    this.creatingChapters.add(path);
+    try {
+      chapter = await this.app.vault.create(path, '');
+    } catch {
+      return '创建' + name + '出错，请检查目录后重试';
+    } finally {
+      this.creatingChapters.delete(path);
+    }
+    if (!automaticFolder(folder)) return '已创建' + name + '，此目录不自动更新索引';
+    try {
+      await this.update(folder, 'new-file', index, chapter);
+      return '已创建' + name;
+    } catch (error) {
+      return '已创建' + name + '，' + indexProblem('chapter', error);
+    }
+  }
+
+  private async sync(folder: TFolder, file: TFile | null, mode: IndexMode, added?: TFile): Promise<IndexPage> {
+    const vault = this.app.vault;
     const id = freshGvid();
-    let abstract = this.findIndex(folder);
-    if (abstract === null) {
+    const merge = (source: string) => {
+      // The same TFile can be renamed or moved while a read is pending.
+      if (file && (file.parent !== folder || !/^index\.md$/i.test(file.name) ||
+          vault.getAbstractFileByPath(file.path) !== file)) throw new Error('index moved');
+      const snapshot = directorySnapshot(folder);
+      // The create result can arrive before the native folder list is refreshed.
+      if (added?.parent === folder && visible(added, true) && !snapshot.children.some(item => item.path === added.path)) {
+        snapshot.children.push({ kind: 'file', path: added.path, name: added.name });
+      }
+      return mergeIndexNavigation(source, snapshot, mode, id);
+    };
+    if (!file) {
       try {
-        const file = await this.app.vault.create(indexPath, mergeIndexNavigation('', render(trigger !== 'view'), id));
-        return { file, source: await this.app.vault.read(file) };
+        const source = merge('');
+        const created = await vault.create(indexPathForFolder(folder.path), source);
+        return { file: created, source };
       } catch (error) {
-        // A simultaneous Obsidian Sync / other action may have just created it.
-        abstract = this.findIndex(folder);
-        if (!(abstract instanceof TFile)) throw error;
+        file = this.findIndex(folder);
+        if (!file) throw error;
       }
     }
-    if (!(abstract instanceof TFile)) throw new Error('Index 路径不是 Markdown 文件：' + indexPath);
-    const original = await this.app.vault.read(abstract);
-    const marked = original.includes(AUTO_FILES);
-    const auto = marked || trigger === 'new-file' || trigger === 'index-open';
-    if (trigger !== 'view' && !auto) return { file: abstract, source: original };
-    const markdown = render(auto);
-    const merge = (source: string) => {
-      if (marked && !source.includes(AUTO_FILES)) return source;
-      return mergeIndexNavigation(source, markdown, id);
-    };
-    if (merge(original) !== original) {
-      await this.app.vault.process(abstract, merge);
+
+    const original = await vault.read(file);
+    const views = this.app.workspace?.getLeavesOfType('markdown')
+      .map(leaf => leaf.view as MarkdownView).filter(view => view.file === file);
+    const view = views?.find(view => view.getMode() === 'source') ?? views?.[0];
+    // An open editor owns unsaved text. Patch only the changed span and save
+    // through the native view, keeping its selection and surrounding draft.
+    if (view?.getMode() === 'source' && view.data === original) {
+      const editor = view.editor;
+      const live = editor.getValue();
+      const source = merge(live);
+      if (source !== live) {
+        let from = 0, tail = 0;
+        while (live[from] === source[from]) from++;
+        while (tail < Math.min(live.length, source.length) - from &&
+            live[live.length - tail - 1] === source[source.length - tail - 1]) tail++;
+        editor.replaceRange(source.slice(from, source.length - tail),
+          editor.offsetToPos(from), editor.offsetToPos(live.length - tail));
+        await view.save();
+      }
+      return { file, source };
     }
-    return { file: abstract, source: await this.app.vault.read(abstract) };
+    if (merge(original) === original) return { file, source: original };
+    // Recompute against the latest disk text inside Obsidian's atomic update.
+    const source = await vault.process(file, merge);
+    for (const preview of views ?? []) {
+      if (preview.file === file && preview.getMode() === 'preview' && preview.getViewData() === original) {
+        preview.setViewData(source, false);
+      }
+    }
+    return { file, source };
   }
 }
