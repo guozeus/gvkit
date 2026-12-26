@@ -450,6 +450,9 @@ export default class GvkitPlugin extends Plugin {
 			this.registerEvent(this.app.workspace.on('layout-change', () => quickSettings.refresh()));
 			this.registerEvent(this.app.workspace.on('file-open', () => quickSettings.refresh()));
 			this.registerEvent(this.app.workspace.on('active-leaf-change', () => quickSettings.refresh()));
+			this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+				if ([file.path, oldPath].some(path => /(?:^|\/)index\.md$/i.test(path))) quickSettings.refresh();
+			}));
 			this.app.workspace.onLayoutReady(() => quickSettings.refresh());
 			// One device-only SecretStorage provider, shared by the dialog and client.
 			// No runtime credential is inspected here; only the installed Obsidian app

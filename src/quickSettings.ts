@@ -1,4 +1,4 @@
-import { Modal, type App, type MarkdownView, type WorkspaceLeaf } from 'obsidian';
+import { Modal, Notice, TFile, type App, type MarkdownView, type WorkspaceLeaf } from 'obsidian';
 import type { ReadAloudPreferences } from './publishSettings';
 import { ArrangeStore } from './arrangeStore';
 import { renderArrangeTipsSettings } from './arrangeTips';
@@ -112,7 +112,28 @@ export class QuickSettingsModal extends Modal {
 	onClose(): void { this.closed = true; this.cleanup?.(); this.cleanup = null; this.contentEl.replaceChildren(); }
 }
 
-interface Entry { view: MarkdownView; button: HTMLElement; modeButton: HTMLElement | null }
+async function addChapter(index: TFile): Promise<void> {
+	const folder = index.parent;
+	if (!folder) return;
+	let first = false, highest = 0;
+	for (const file of folder.children) {
+		if (!(file instanceof TFile)) continue;
+		const match = /^第([1-9]\d*)章\.md$/i.exec(file.name);
+		if (!match) continue;
+		const number = Number(match[1]);
+		if (number === 1) first = true;
+		highest = Math.max(highest, number);
+	}
+	const name = `第${first ? highest + 1 : 1}章`;
+	try {
+		await index.vault.create(index.path.slice(0, -index.name.length) + name + '.md', '');
+		new Notice(`已创建${name}`);
+	} catch {
+		new Notice(`创建${name}出错，请检查目录后重试`);
+	}
+}
+
+interface Entry { chapter?: HTMLElement; view: MarkdownView; button: HTMLElement; modeButton: HTMLElement | null }
 
 export class DocumentQuickSettings {
 	private entries = new Map<WorkspaceLeaf, Entry>();
@@ -128,7 +149,7 @@ export class DocumentQuickSettings {
 		const leaves = this.host.getLeaves();
 		for (const [leaf, entry] of this.entries) {
 			if (!leaves.includes(leaf) || leaf.view !== entry.view || entry.view.file?.extension !== 'md') {
-				entry.button.remove(); entry.modeButton?.classList.remove('gvkit-hide-mode-toggle'); this.entries.delete(leaf);
+				entry.chapter?.remove(); entry.button.remove(); entry.modeButton?.classList.remove('gvkit-hide-mode-toggle'); this.entries.delete(leaf);
 			}
 		}
 		for (const leaf of leaves) {
@@ -141,6 +162,21 @@ export class DocumentQuickSettings {
 				});
 				button.classList.add('gvkit-quick-settings-action');
 				entry = { view, button, modeButton: null }; this.entries.set(leaf, entry);
+			}
+			const isIndex = /^index\.md$/i.test(view.file.name);
+			if (isIndex && !entry.chapter) {
+				const button = view.addAction('book-plus', '新建下一章', async () => {
+					const file = view.file;
+					if (this.entries.get(leaf)?.chapter !== button || leaf.view !== view ||
+						!file || !/^index\.md$/i.test(file.name) || button.hasAttribute('aria-busy')) return;
+					button.setAttribute('aria-busy', 'true');
+					try { await addChapter(file); }
+					finally { button.removeAttribute('aria-busy'); }
+				});
+				entry.chapter = button;
+			} else if (!isIndex && entry.chapter) {
+				entry.chapter.remove();
+				delete entry.chapter;
 			}
 			// Obsidian addAction prepends. Move this button itself to the actual right edge,
 			// including after the native more-options button, without replacing any action.
@@ -157,7 +193,7 @@ export class DocumentQuickSettings {
 
 	destroy(): void {
 		this.disposed = true;
-		for (const entry of this.entries.values()) { entry.button.remove(); entry.modeButton?.classList.remove('gvkit-hide-mode-toggle'); }
+		for (const entry of this.entries.values()) { entry.chapter?.remove(); entry.button.remove(); entry.modeButton?.classList.remove('gvkit-hide-mode-toggle'); }
 		this.entries.clear();
 	}
 }

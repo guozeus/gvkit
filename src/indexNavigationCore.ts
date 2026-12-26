@@ -39,13 +39,17 @@ function sortItems(items: NavItem[]): NavItem[] {
     : a.kind === 'folder' ? -1 : 1);
 }
 
-export function navigationMarkdown(folder: NavFolder): string {
+export const AUTO_FILES = '<!-- GVKit:AUTO-FILES -->';
+
+export function navigationMarkdown(folder: NavFolder, automatic = false): string {
   const children = sortItems(folder.children);
   const directories = children.filter(child => child.kind === 'folder');
   const files = children.filter(child => child.kind === 'file');
   const depth = folder.path && folder.path !== '/' ? folder.path.split('/').length : 0;
   const lines = [INDEX_NAV_START, '## 目录导航'];
-  if (!children.length) lines.push('', '此目录暂无子目录或 Markdown 文件。');
+  if (automatic) lines.push(AUTO_FILES);
+  if (automatic && !children.length) lines.push('', '此目录暂无文件。');
+  else if (!children.length) lines.push('', '此目录暂无子目录或 Markdown 文件。');
   if (directories.length) {
     lines.push('', '### 子目录');
     for (const dir of directories) {
@@ -60,7 +64,12 @@ export function navigationMarkdown(folder: NavFolder): string {
       }
     }
   }
-  if (files.length) lines.push('', '### 文档', ...files.map(file => '- ' + wikiLink(file)));
+  if (automatic) {
+    for (let i = 0; i < files.length; i += 3) {
+      lines.push('', files.slice(i, i + 3).map(wikiLink).join('　'));
+    }
+    lines.push('');
+  } else if (files.length) lines.push('', '### 文档', ...files.map(file => '- ' + wikiLink(file)));
   return lines.concat(INDEX_NAV_END).join('\n');
 }
 

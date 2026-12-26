@@ -1,5 +1,5 @@
 import {
-  ItemView, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Notice, Plugin, TFile,
+  ItemView, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Notice, Plugin, TFile, TFolder,
   type ViewStateResult, type WorkspaceLeaf,
 } from 'obsidian';
 import { IndexNavigationStore } from './indexNavigationStore';
@@ -146,6 +146,23 @@ export class IndexNavigationView extends ItemView {
 
 export function registerIndexNavigation(plugin: Plugin): void {
   const store = new IndexNavigationStore(plugin.app);
+  plugin.app.workspace.onLayoutReady(() => {
+    const update = (folder: TFolder, created = false) => {
+      void store.update(folder, created).catch(error => {
+        console.error('gvkit: index update', folder.path, error);
+        new Notice('目录索引更新出错，请在网站式导航中重新打开该目录');
+      });
+    };
+    plugin.registerEvent(plugin.app.vault.on('create', entry => {
+      if (entry instanceof TFolder) update(entry, true);
+      if (entry.parent && entry.name.toLowerCase() !== 'index.md') update(entry.parent);
+    }));
+    // Obsidian creates an untitled note or folder before the user names it.
+    plugin.registerEvent(plugin.app.vault.on('rename', entry => {
+      if (entry instanceof TFolder) update(entry);
+      if (entry.parent && entry.name.toLowerCase() !== 'index.md') update(entry.parent);
+    }));
+  });
   let lastFolder = '';
   plugin.registerView(INDEX_NAV_VIEW, leaf =>
     new IndexNavigationView(leaf, store, path => { lastFolder = path; }));

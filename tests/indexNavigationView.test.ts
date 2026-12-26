@@ -91,6 +91,7 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
     let creator: ((leaf: any) => any) | null = null;
     let view: any;
     const workspace = {
+      onLayoutReady: (ready: () => void) => ready(),
       getLeavesOfType: (kind: string) => kind === INDEX_NAV_VIEW && view ? [navLeaf] : [],
       getLeaf: () => view ? ({ openFile: async (f: any) => { openedFiles.push(f.path); } }) : navLeaf,
       revealLeaf: async () => {},
@@ -111,6 +112,7 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
       },
     };
     const plugin = {
+      registerEvent: () => {},
       app,
       registerView: (_type: string, make: (leaf: any) => any) => { creator = make; },
       addCommand: (command: any) => { commands.set(command.id, command.callback); },
@@ -124,6 +126,28 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
       }
       assert.ok(check(), 'async interaction must complete');
     };
+    const emitCreate = (entry: any) => vaultCallbacks.create.forEach(cb => cb(entry));
+    const fresh = await folder('新目录');
+    emitCreate(fresh);
+    await until(() => entries.has('新目录/index.md'));
+    const generated = entries.get('新目录/index.md');
+    const initial = await vault.read(generated);
+    assert.match(initial, /gvid:/);
+    await writeFile(join(root, generated.path), initial + '\n手写内容\n');
+    for (const name of ['1.md', '2.md', '3.md', '4.png']) {
+      const file = await vault.create('新目录/' + name, '');
+      file.extension = name.split('.').pop();
+      emitCreate(file);
+    }
+    emitCreate(generated);
+    for (let i = 0; i < 80 && !(await vault.read(generated)).includes('4.png'); i++)
+      await new Promise(resolve => setTimeout(resolve, 5));
+    const updated = await vault.read(generated);
+    assert.ok(updated.includes('[[新目录/1.md|1]]　[[新目录/2.md|2]]　[[新目录/3.md|3]]\n\n[[新目录/4.png|4.png]]'));
+    assert.equal(updated.match(/\[\[/g)?.length, 4);
+    assert.ok(updated.endsWith('手写内容\n'));
+    assert.equal(updated.split('\n')[1], initial.split('\n')[1]);
+    emitCreate(await vault.create('栏目/旧目录新文档.md', ''));
     commands.get('open-index-navigation')!();
     await until(() => Boolean(view?.contentEl.querySelector('[data-href="栏目/index.md"]')));
     assert.equal(entries.has('栏目/index.md'), false);

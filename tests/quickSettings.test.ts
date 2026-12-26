@@ -3,15 +3,14 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { Window } from 'happy-dom';
-import { PublishSettings } from '../src/publishSettings.ts';
 
-const bundle = await build({ entryPoints: ['src/quickSettings.ts'], bundle: true, platform: 'node', format: 'esm', write: false,
+const bundle = await build({ stdin: { contents: "export * from './src/quickSettings'; export { PublishSettings } from './src/publishSettings'; export { TFile, Notice } from 'obsidian';", resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', write: false,
 	plugins: [{ name: 'obsidian-adapter', setup(b) {
 		b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'test' }));
-		b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: 'export class Modal {} export class TFile {} export class TFolder {} export const getFrontMatterInfo=()=>({}); export const parseYaml=JSON.parse; export const stringifyYaml=JSON.stringify;'  }));
+		b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: 'export class Modal {} export class Notice {static messages=[];constructor(text){Notice.messages.push(text)}} export class TFile {} export class TFolder {} export const getFrontMatterInfo=()=>({}); export const parseYaml=JSON.parse; export const stringifyYaml=JSON.stringify;'  }));
 	} }],
 });
-const { renderQuickSettings, DocumentQuickSettings } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles![0]!.contents).toString('base64'));
+const { PublishSettings, renderQuickSettings, DocumentQuickSettings, TFile, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles![0]!.contents).toString('base64'));
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test('real voice list arrives late; choices persist through existing queue without altering other settings', async () => {
@@ -147,6 +146,48 @@ test('gear on all Markdown; only native mobile mode button hidden, restored on u
 			leaves = []; manager.refresh(); assert.equal(gear.isConnected, false); assert.equal(native.classList.contains('gvkit-hide-mode-toggle'), false);
 			leaves = [leaf]; manager.refresh(); manager.destroy();
 			assert.equal(actions.children.length, 5); assert.equal(native.classList.contains('gvkit-hide-mode-toggle'), false);
+		} finally { manager.destroy(); await win.happyDOM.abort(); }
+	}
+});
+
+test('Index chapter action on mobile and desktop uses only the current folder and never overwrites', async () => {
+	for (const mobile of [true, false]) {
+		const win = new Window(), actions = win.document.createElement('div');
+		const prefix = mobile ? '书稿/' : '';
+		const note = (name: string) => Object.assign(new TFile(), { name, path: prefix + name, extension: 'md' });
+		const children = [note('第10章.md'), note('第12章草稿.md'), { name: '第20章.md' }];
+		const calls: string[] = [];
+		const file = Object.assign(note('Index.md'), { parent: { children }, vault: {
+			async create(path: string, text: string) {
+				calls.push(path);
+				if (calls.length === 3) throw new Error('busy');
+				assert.equal(text, '');
+				children.push(note(path.slice(prefix.length)));
+			},
+		} });
+		const view = { file, getViewType: () => 'markdown',
+			addAction(icon: string, title: string, click: () => void) {
+				const b = win.document.createElement('button');
+				b.id = icon; b.title = title; b.onclick = click; actions.prepend(b); return b;
+			} };
+		const leaf = { view };
+		const manager = new DocumentQuickSettings({ isMobile: mobile, getLeaves: () => [leaf] });
+		try {
+			manager.refresh(); manager.refresh();
+			assert.equal(actions.children.length, 2);
+			const button = actions.querySelector('button#book-plus')!;
+			button.click(); button.click(); await settle();
+			assert.equal(Notice.messages.at(-1), '已创建第1章');
+			button.click(); await settle();
+			button.click(); await settle();
+			assert.match(Notice.messages.at(-1), /第12章出错/);
+			button.click(); await settle();
+			assert.deepEqual(calls, [1, 11, 12, 12].map(n => prefix + '第' + n + '章.md'));
+			view.file = note('正文.md'); manager.refresh();
+			assert.equal(actions.children.length, 1);
+			button.click(); assert.equal(calls.length, 4);
+			view.file = file; manager.refresh(); manager.destroy();
+			assert.equal(actions.children.length, 0);
 		} finally { manager.destroy(); await win.happyDOM.abort(); }
 	}
 });
