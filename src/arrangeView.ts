@@ -2718,28 +2718,52 @@ export class ArrangeView extends ItemView {
 	}
 	private contentPullGesture(pane: DetailPane): void {
 		const scroller = pane.scroll;
-		let start: { x: number; y: number; time: number } | null = null;
+		let start: { x: number; y: number; time: number; canClose: boolean; row: boolean } | null = null;
+		let lift: { initial: number; available: number; previous: string; height: number } | null = null;
 		let distance = 0, suppressClickUntil = 0;
 		const editing = () => pane.composing || Boolean(window.getSelection()?.toString())
 			|| Boolean(document.activeElement?.matches('input, textarea, [contenteditable="true"]'));
-		const reset = () => { start = null; distance = 0; this.detail.style.removeProperty('transform'); };
+		const reset = () => {
+			if (lift) this.detail.style.height = lift.previous;
+			lift = null; start = null; distance = 0; this.detail.style.removeProperty('transform');
+		};
 		scroller.addEventListener('click', event => {
 			if (Date.now() < suppressClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); }
 		}, true);
 		scroller.addEventListener('touchstart', event => {
 			reset(); suppressClickUntil = 0;
-			if (!Platform.isMobileApp || !this.store.state.pullDownClose || this.busy || editing()
-				|| event.touches.length !== 1 || scroller.scrollTop < 0 || scroller.scrollTop > 1
-				|| (event.target as HTMLElement).closest('input, textarea, button, a, [contenteditable], .gvkit-arrange-row')) return;
+			if (!Platform.isMobileApp || this.busy || editing() || event.touches.length !== 1) return;
+			const target = event.target as HTMLElement;
+			const row = Boolean(target.closest('.gvkit-arrange-row'));
+			const canClose = this.store.state.pullDownClose && scroller.scrollTop >= 0 && scroller.scrollTop <= 1
+				&& !row && !target.closest('input, textarea, button, a, [contenteditable]');
 			const p = event.touches[0]!;
-			start = { x: p.clientX, y: p.clientY, time: Date.now() };
+			start = { x: p.clientX, y: p.clientY, time: Date.now(), canClose, row };
 		}, { passive: true });
 		scroller.addEventListener('touchmove', event => {
 			if (!start) return;
-			if (!this.store.state.pullDownClose || event.touches.length !== 1 || editing() || scroller.scrollTop > 1
-				|| Date.now() - start.time > 900) { reset(); return; }
+			if (event.touches.length !== 1 || editing() || this.busy) { reset(); return; }
 			const p = event.touches[0]!, dx = p.clientX - start.x, dy = p.clientY - start.y;
-			if (dy < -8 || Math.abs(dx) > Math.max(8, dy / 1.5)) { reset(); return; }
+			const elapsed = Date.now() - start.time;
+			if (!lift && !distance && dy < 0 && !this.full) {
+				if (Math.abs(dx) >= -dy || (start.row && elapsed >= 380) || !event.cancelable) { reset(); return; }
+				const available = this.area.getBoundingClientRect().height;
+				const initial = this.detail.getBoundingClientRect().height;
+				if (initial >= available || initial <= 0) { reset(); return; }
+				// Claim the first vertical move before native scrolling starts.
+				event.preventDefault();
+				if (dy >= -8) return;
+				lift = { initial, available, height: initial, previous: this.detail.style.height };
+				this.tips.start();
+			}
+			if (lift) {
+				event.preventDefault();
+				lift.height = Math.min(lift.available, lift.initial + Math.max(0, -dy));
+				this.detail.style.height = `${lift.height}px`;
+				return;
+			}
+			if (!start.canClose || !this.store.state.pullDownClose || scroller.scrollTop > 1
+				|| elapsed > 900 || dy < -8 || Math.abs(dx) > Math.max(8, dy / 1.5)) { reset(); return; }
 			distance = Math.max(0, dy);
 			if (distance > 8) {
 				event.preventDefault(); suppressClickUntil = Date.now() + 500;
@@ -2747,6 +2771,11 @@ export class ArrangeView extends ItemView {
 			}
 		}, { passive: false });
 		scroller.addEventListener('touchend', event => {
+			if (lift) {
+				event.preventDefault(); suppressClickUntil = Date.now() + 500;
+				this.finishPanelHeight(lift.height, lift.available);
+				lift = null; reset(); return;
+			}
 			const p = event.changedTouches[0];
 			const close = start && p && distance >= 72 && p.clientY - start.y >= 72
 				&& Math.abs(p.clientX - start.x) < (p.clientY - start.y) / 1.5
@@ -2756,6 +2785,11 @@ export class ArrangeView extends ItemView {
 			if (close) { this.tips.start(); void this.select(null); }
 		}, { passive: false });
 		scroller.addEventListener('touchcancel', reset);
+	}
+	private finishPanelHeight(height: number, available: number): void {
+		this.full = height / available * 100 >= this.store.state.fullscreenThreshold;
+		this.detail.toggleClass('is-full', this.full);
+		if (this.full) this.detail.style.height = '100%';
 	}
 	private panelGesture(grip: HTMLElement): void {
 		grip.onpointerdown = event => {
@@ -2785,9 +2819,7 @@ export class ArrangeView extends ItemView {
 					void this.select(null).then(() => { if (this.selected) restore(); });
 					return;
 				}
-				this.full = height / available * 100 >= this.store.state.fullscreenThreshold;
-				this.detail.toggleClass('is-full', this.full);
-				if (this.full) this.detail.style.height = '100%';
+				this.finishPanelHeight(height, available);
 			};
 			grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
 		};

@@ -58,7 +58,9 @@ for (const mobile of [true, false]) test(`header icon choices persist and keep m
 
 test('note hashes stay visible until heading text is entered', () => exerciseView(false, false, undefined, true));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean, hashes = false, desktop = false, ipad = false) {
+test('mobile detail lifts before native scrolling', () => exerciseView(false, false, 'lift'));
+
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift', hashes = false, desktop = false, ipad = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -142,7 +144,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			Object.assign(tabletPlatform, { isIosApp: true, isTablet: true });
 			window.document.body.classList.add('is-ios','is-tablet','is-mobile');
 		}
-		if (headerMobile !== undefined) tabletPlatform.isMobileApp = headerMobile;
+		if (headerMobile !== undefined) tabletPlatform.isMobileApp = Boolean(headerMobile);
 		if (director || itemLinks || headerMobile !== undefined) { await store.load(); await store.initialize(); }
 		if (itemLinks || desktop) {
 			tabletPlatform.isMobileApp = false;
@@ -173,6 +175,40 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		Object.defineProperty(host.querySelector('.view-header-title-container'), 'clientWidth', { value: 600, configurable: true });
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+		if (headerMobile === 'lift') {
+			await store.configure({ pullDownClose: false });
+			await view.select(parent);
+			view.area.getBoundingClientRect = () => ({ height: 200 });
+			view.detail.getBoundingClientRect = () => ({ height: 96 });
+			const scroller = view.currentPane.scroll;
+			const childLabel = view.currentPane.children.querySelector('.gvkit-arrange-title');
+			const touch = (el: any, type: string, x: number, y: number) => {
+				const points = [{ identifier: 0, clientX: x, clientY: y }];
+				return el.dispatchEvent(new window.TouchEvent(type, { bubbles: true, cancelable: true,
+					touches: type === 'touchend' || type === 'touchcancel' ? [] : points, changedTouches: points } as any));
+			};
+			// Upward swipes expand before scrolling, independently of pull-down close.
+			scroller.scrollTop = 24;
+			touch(scroller, 'touchstart', 100, 150);
+			touch(scroller, 'touchmove', 100, 120);
+			assert.equal(view.detail.style.height, '126px');
+			touch(scroller, 'touchcancel', 100, 120);
+			assert.equal(view.detail.style.height, '');
+			touch(childLabel, 'touchstart', 100, 150);
+			touch(childLabel, 'touchmove', 100, 120);
+			touch(childLabel, 'touchend', 100, 120);
+			assert.equal(view.detail.style.height, '126px');
+			assert.equal(view.full, false);
+			touch(scroller, 'touchstart', 100, 150);
+			assert.equal(touch(scroller, 'touchmove', 100, 70), false);
+			touch(scroller, 'touchend', 100, 70);
+			assert.equal(view.full, true);
+			assert.equal(view.detail.style.height, '100%');
+			touch(scroller, 'touchstart', 100, 150);
+			assert.equal(touch(scroller, 'touchmove', 100, 70), true);
+			touch(scroller, 'touchend', 100, 70);
+			return;
+		}
 		if (headerMobile !== undefined) {
 			const history = host.querySelector('.gvkit-detail-history');
 			assert.equal(Boolean(history), headerMobile);
