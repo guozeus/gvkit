@@ -127,6 +127,26 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
       assert.ok(check(), 'async interaction must complete');
     };
     const emitCreate = (entry: any) => vaultCallbacks.create.forEach(cb => cb(entry));
+    for (const name of ['index.md', 'Index.md']) {
+      const dir = '书-' + name;
+      await folder(dir);
+      const manual = '---\ngvid: fixed\n---\n# 手写简介\n';
+      const index = await vault.create(dir + '/' + name, manual);
+      await vault.create(dir + '/第1章.md', '');
+      emitCreate(await vault.create(dir + '/第2章.md', ''));
+      const link = '[[' + dir + '/第2章.md|第2章]]';
+      for (let i = 0; i < 80 && !(await vault.read(index)).includes(link); i++)
+        await new Promise(resolve => setTimeout(resolve, 5));
+      const result = await vault.read(index);
+      assert.ok(result.startsWith(manual));
+      assert.ok(result.includes(link), name + ' 缺少新建章节链接');
+      assert.equal(entries.has(dir + '/index.md'), name === 'index.md');
+    }
+    const rootIndex = await vault.create('index.md', '# 首页\n');
+    emitCreate(await vault.create('第2章.md', ''));
+    for (let i = 0; i < 80 && !(await vault.read(rootIndex)).includes('第2章'); i++)
+      await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok((await vault.read(rootIndex)).includes('[[第2章.md|第2章]]'));
     const fresh = await folder('新目录');
     emitCreate(fresh);
     await until(() => entries.has('新目录/index.md'));
