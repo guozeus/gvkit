@@ -58,9 +58,11 @@ for (const mobile of [true, false]) test(`header icon choices persist and keep m
 
 test('note hashes stay visible until heading text is entered', () => exerciseView(false, false, undefined, true));
 
+test('mobile note dismisses keyboard and saves without closing detail', () => exerciseView(false, false, 'dismiss'));
+
 test('mobile detail lifts before native scrolling', () => exerciseView(false, false, 'lift'));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift', hashes = false, desktop = false, ipad = false) {
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift' | 'dismiss', hashes = false, desktop = false, ipad = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -175,6 +177,22 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		Object.defineProperty(host.querySelector('.view-header-title-container'), 'clientWidth', { value: 600, configurable: true });
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+		if (headerMobile === 'dismiss') {
+			await view.select(parent);
+			const pane = view.currentPane;
+			const input = pane.body.editor.contentDOM;
+			pane.body.focus();
+			pane.body.value = '保留附注';
+			const button = root.querySelector<HTMLButtonElement>('[aria-label="收起键盘"]')!;
+			assert.equal(button.dispatchEvent(new window.PointerEvent('pointerdown', { cancelable: true })), false);
+			assert.equal(window.document.activeElement, input);
+			button.click();
+			assert.notEqual(window.document.activeElement, input);
+			for (let i = 0; i < 50 && !store.items.find((item: any) => item.id === parent).body; i++) await new Promise(resolve => setTimeout(resolve, 10));
+			assert.equal(store.items.find((item: any) => item.id === parent).body, '保留附注');
+			assert.equal(view.currentPane, pane);
+			return;
+		}
 		if (headerMobile === 'lift') {
 			await store.configure({ pullDownClose: false });
 			await view.select(parent);

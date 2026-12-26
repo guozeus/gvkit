@@ -1041,6 +1041,15 @@ export class ArrangeView extends ItemView {
 		this.createTip.hidden = true;
 		this.register(() => { if (this.createTipTimer !== null) window.clearTimeout(this.createTipTimer); });
 		this.buildMultiBar(composer);
+		if (Platform.isMobileApp) {
+			const dismiss = iconButton(composer, '收起键盘', 'keyboard', () => {
+				this.currentPane?.body.editor.contentDOM.blur();
+			});
+			dismiss.addClass('gvkit-dismiss-keyboard');
+			setIcon(dismiss.createSpan(), 'chevron-down');
+			// Keep focus until click so the button stays under the finger.
+			dismiss.addEventListener('pointerdown', event => event.preventDefault());
+		}
 		this.input = composer.createEl('textarea', { attr: { rows: '1', placeholder: '想到就记…', 'aria-label': '新增事项' } });
 		this.createButton = iconButton(composer, '创建事项', 'arrow-up', () => { void this.create(); });
 		this.createButton.addClass('gvkit-arrange-submit');
