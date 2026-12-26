@@ -138,5 +138,11 @@ test('Live Preview hides complete multiline color delimiters but keeps code and 
  buildDecorations(view).between(0,source.length,(from,to,value)=>{ranges.push({from,to,cls:value.spec.class})});
  assert.deepEqual(ranges.filter(x=>!x.cls).map(x=>source.slice(x.from,x.to)),['~={gv-blue}','=~']);
  assert.equal(ranges.find(x=>x.cls==='gvkit-text-blue')?.to,source.indexOf('乙')+1);
+ const markers=['<!-- GVKit:INDEX-NAV:START -->','<!-- GVKit:AUTO-FILES -->','<!-- GVKit:INDEX-NAV:END -->'];
+ const index=[markers[0],markers[1],'','[[第一章]]','',markers[2],'','~~~',markers[1],'~~~'].join('\n');
+ view.state=EditorState.create({doc:index});
+ const hidden:string[]=[];
+ buildDecorations(view).between(0,index.length,(from,to)=>{hidden.push(index.slice(from,to))});
+ assert.deepEqual(hidden,markers);
  root.className='';assert.equal(buildDecorations(view).size,0);
 });

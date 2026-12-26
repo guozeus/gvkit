@@ -1,6 +1,6 @@
 {
   "name": "gvkit",
-  "version": "0.7.85",
+  "version": "0.7.86",
   "description": "Lightweight Obsidian toolkit for fast formatting and stable Markdown file identity.",
   "main": "main.js",
   "type": "module",

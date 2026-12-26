@@ -150,15 +150,18 @@ test('isolated disk Vault + simulated ItemView: folder click -> lazy Index -> na
       assert.equal(entries.has(dir + '/index.md'), name === 'index.md');
     }
     await folder('离线');
-    const manualIndex = await vault.create('离线/Index.md', '# 手写内容');
+    const previous = '# 手写内容\n<!-- GVKit:INDEX-NAV:START -->\n## 目录导航\n<!-- GVKit:AUTO-FILES -->\n<!-- GVKit:INDEX-NAV:END -->\n手写结尾';
+    const manualIndex = await vault.create('离线/Index.md', previous);
     const missed = await vault.create('离线/漏收.md', '');
     await openFile(missed);
-    assert.equal(await vault.read(manualIndex), '# 手写内容');
+    assert.equal(await vault.read(manualIndex), previous);
     await openFile(manualIndex);
     assert.match(await vault.read(manualIndex), /# 手写内容[\s\S]*漏收.md/);
     await vault.create('离线/附件.png', '');
     await openFile(manualIndex);
     const repaired = await vault.read(manualIndex);
+    assert.doesNotMatch(repaired, /目录导航/);
+    assert.ok(repaired.endsWith('手写结尾'));
     assert.ok(repaired.includes('[[离线/附件.png|附件.png]]'));
     await openFile(manualIndex);
     assert.equal(await vault.read(manualIndex), repaired);

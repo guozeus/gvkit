@@ -46,7 +46,7 @@ export function navigationMarkdown(folder: NavFolder, automatic = false): string
   const directories = children.filter(child => child.kind === 'folder');
   const files = children.filter(child => child.kind === 'file');
   const depth = folder.path && folder.path !== '/' ? folder.path.split('/').length : 0;
-  const lines = [INDEX_NAV_START, '## 目录导航'];
+  const lines = [INDEX_NAV_START];
   if (automatic) lines.push(AUTO_FILES);
   if (automatic && !children.length) lines.push('', '此目录暂无文件。');
   else if (!children.length) lines.push('', '此目录暂无子目录或 Markdown 文件。');
@@ -109,7 +109,7 @@ export function splitIndexSource(source: string): { before: string; auto: string
   if (!marks) return { before: source, auto: '', after: '' };
   return {
     before: source.slice(0, marks.begin),
-    auto: source.slice(marks.begin + INDEX_NAV_START.length, marks.finish - INDEX_NAV_END.length).trim(),
+    auto: source.slice(marks.begin + INDEX_NAV_START.length, marks.finish - INDEX_NAV_END.length).replace(AUTO_FILES, '').trim(),
     after: source.slice(marks.finish),
   };
 }

@@ -95,7 +95,8 @@ test('real temporary Vault: missing / blank / human-written Index, lazy child, G
 
     const blank = await store.open('空白');
     assert.match(blank.source, /gvid: [0-9a-f-]{36}/);
-    assert.match(blank.source, /## 目录导航/);
+    assert.doesNotMatch(blank.source, /## 目录导航/);
+    assert.match(blank.source, /此目录暂无/);
     const human = await store.open('旧人工');
     assert.ok(human.source.startsWith(oldBody), 'original frontmatter / human content is exact prefix');
     const parts = splitIndexSource(human.source);

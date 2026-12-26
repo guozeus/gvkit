@@ -22,6 +22,12 @@ export function buildDecorations(view: EditorView, livePreview = Boolean(view.do
 			ranges.push(Decoration.mark({ class: 'gvkit-color-delimiter-strike' }).range(node.from, node.to));
 		return true;
 	} });
+	// Keep generated Index boundaries in source for safe updates, out of Live Preview.
+	for (const marker of source.matchAll(/^<!-- GVKit:(?:INDEX-NAV:(?:START|END)|AUTO-FILES) -->$/gm)) {
+		const from = marker.index!;
+		if (!code.some(range => from >= range.from && from < range.to))
+			ranges.push(Decoration.replace({}).range(from, from + marker[0].length));
+	}
 	// Pair across lines, while code remains literal. Only delimiter bytes are
 	// replaced; source text, selection and native Markdown semantics remain intact.
 	for (const [pattern, background] of [[/~=\{gv-(blue|purple)\}|=~/gu, false], [/~=\{gv-bg-(blue|purple)\}|=bg~/gu, true]] as const) {
