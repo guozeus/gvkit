@@ -12,7 +12,7 @@ import type { SheetTarget } from './dingtalkSheet';
 import type { ItemDocumentTarget } from './itemDocument';
 import { isItemDocumentEligible } from './itemDocumentCore';
 import type { CollabTarget } from './collabBoard';
-import { ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
+import { canAssignChild, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, PIN_COLORS, dateRange, dayKey, matchesDateRange, relativeDate, rowDateLabel, shiftPeriod, SUBMIT_BLUE_COLORS, todayFacts, validParent, type ArrangeItem, type ArrangeState, type DateGrain, type RowAction } from './arrangeCore';
 import { mergeNoteText, type NoteBase, type NoteCopies, type NoteText } from './arrangeNote';
 import { noteBase, NoteConflict, paneNote, ARRANGE_STATE_PATH, ArrangeConfigError, ArrangeCreateError, ArrangeStore, type ArrangeBatchAction, type ArrangeBatchTarget, type ArrangeBatchResult } from './arrangeStore';
 import { configFingerprint, deviceArrangeTrace } from './arrangeTrace';
@@ -49,7 +49,7 @@ function iconButton(parent: HTMLElement, label: string, icon: string, action: (e
 }
 
 function delegationButton(parent: HTMLElement, item: ArrangeItem, click: (event: MouseEvent) => void) {
-	const paused = (item.aiDelegated || item.aiInherited) && (item.aiPaused || item.pausedBy);
+	const paused = (item.aiDelegated || item.aiInherited) && (item.aiPaused || item.aiHeld || item.pausedBy);
 	const label = paused ? '已暂停跟进' : item.aiDelegated ? '已交办 AI' : item.aiInherited ? '随上级交办' : '交办给 AI';
 	const button = iconButton(parent, label, paused ? 'circle-pause' : 'bot', click);
 	button.addClass('gvkit-delegation');
@@ -392,7 +392,7 @@ class DetailPane {
 		if (!item) return;
 		const scroll = this.actions.scrollLeft;
 		this.actions.empty();
-		if (!item.occurrenceOf) delegationButton(this.actions, item, event => this.host.delegate(this, item, event));
+		if (!item.occurrenceOf && !item.completedAt) delegationButton(this.actions, item, event => this.host.delegate(this, item, event));
 		for (const key of this.host.store.state.detailActions) {
 			if (key === 'parent' && !item.parent || key === 'top' && item.completedAt
 				|| (key === 'pin' || key === 'developmentCompleted' || key === 'specialReminder') && item.completedAt) continue;
@@ -480,6 +480,12 @@ class DetailPane {
 		} finally { this.restoring = false; }
 		this.error.hidden = true;
 		new Notice('修改冲突，两版已保留。请在事项详情点「查看两版」');
+	}
+
+	async saveForDelegation(enable: boolean): Promise<boolean> {
+		if (!(await this.save())) return false;
+		if (enable && this.conflictPending) { new Notice('请先查看两版再交办'); return false; }
+		return true;
 	}
 
 	async saveForPublish(): Promise<boolean> {
@@ -768,6 +774,8 @@ export class ArrangeView extends ItemView {
 	private area!: HTMLElement;
 	private input!: HTMLTextAreaElement;
 	private createButton!: HTMLButtonElement;
+	private assignButton!: HTMLButtonElement;
+	private creating = false;
 	private createTip!: HTMLElement;
 	private createTipTimer: number | null = null;
 	private createDateButton!: HTMLButtonElement;
@@ -1053,6 +1061,9 @@ export class ArrangeView extends ItemView {
 		this.input = composer.createEl('textarea', { attr: { rows: '1', placeholder: '想到就记…', 'aria-label': '新增事项' } });
 		this.createButton = iconButton(composer, '创建事项', 'arrow-up', () => { void this.create(); });
 		this.createButton.addClass('gvkit-arrange-submit');
+		this.assignButton = iconButton(composer, '创建并交办给 AI', 'bot', () => { void this.create(true); });
+		this.assignButton.title = '创建并交办给 AI';
+		this.assignButton.addClass('gvkit-arrange-assign');
 		this.createDateButton = iconButton(composer, '设置新事项日期', 'calendar', event => {
 			this.chooseDate(this.draftDate, async date => { this.draftDate = date; if(this.draftRepeat) this.draftRepeat=date ? {...this.draftRepeat,anchor:date} : null; this.updateComposer(); this.scheduleDraftSave(); return true; }, event, {rule:this.draftRepeat,save:async(rule,date)=>{this.draftRepeat=rule;this.draftDate=date;this.updateComposer();this.scheduleDraftSave();return true;}}, {kind:'composer'});
 		});
@@ -1096,7 +1107,7 @@ export class ArrangeView extends ItemView {
 			this.registerEvent(this.app.vault.on(name as 'modify', file => {
 				if ((file.path === STATUS_PATH || file.path === WAKE_PATH || file.path === SCHEDULE_PATH) && this.isDirectorOpen) void this.refreshDirector();
 				if (file.path.startsWith(V2_ROOT + '/')) this.store.v2.invalidate(file.path);
-				if (file.path.startsWith('安排/') || file.path === ARRANGE_STATE_PATH || file.path.startsWith(V2_ROOT + '/')) refresh();
+				if (file.path === STATUS_PATH || file.path.startsWith('安排/') || file.path === ARRANGE_STATE_PATH || file.path.startsWith(V2_ROOT + '/')) refresh();
 			}));
 		}
 		if (this.app.metadataCache) this.registerEvent(this.app.metadataCache.on('changed', file => {
@@ -1422,6 +1433,10 @@ export class ArrangeView extends ItemView {
 		for (const pane of this.panes()) pane.updateSettings();
 	}
 	private updateComposer(): void {
+		const empty = !this.input.value.trim();
+		this.createButton.hidden = this.createDateButton.hidden = empty;
+		this.assignButton.hidden = empty || Boolean(this.choosingParent) || this.multi.size > 0
+			|| !canAssignChild(this.store.items.find(i => i.id === this.selected));
 		const css = window.getComputedStyle(this.input);
 		const line = parseFloat(css.lineHeight) || 24;
 		const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
@@ -1438,15 +1453,12 @@ export class ArrangeView extends ItemView {
 		this.input.style.overflowY = this.input.scrollHeight > height ? 'auto' : 'hidden';
 		// Keep the mobile panel's visible height while its bottom follows the composer.
 		this.contentEl.style.setProperty('--gvkit-arrange-composer-growth', `${Math.max(0, height - minimum)}px`);
-		const empty = !this.input.value.trim();
 		const initializing = this.store.canInitialize;
-		this.createButton.hidden = empty;
-		this.createDateButton.hidden = empty;
 		this.createDateButton.disabled = initializing || this.busy || Boolean(this.choosingParent) || this.multi.size > 0;
 		this.createDateButton.toggleClass('is-active', Boolean(this.draftDate));
 		this.createDateButton.title = this.draftDate ? `新事项日期：${this.draftDate}${this.draftRepeat ? ` · ${repeatLabel(this.draftRepeat)}` : ''}` : '设置新事项日期';
 		this.input.disabled = initializing || Boolean(this.choosingParent) || this.multi.size > 0 && !this.multiPreview;
-		this.createButton.disabled = initializing || this.busy || empty || Boolean(this.choosingParent) || this.multi.size > 0;
+		this.assignButton.disabled = this.createButton.disabled = initializing || this.creating || this.busy || empty || Boolean(this.choosingParent) || this.multi.size > 0;
 		this.syncMulti();
 	}
 	private async run(action: () => Promise<unknown>): Promise<boolean> {
@@ -1873,7 +1885,8 @@ export class ArrangeView extends ItemView {
 			items = items.filter(item => item.title.toLowerCase().includes(query));
 		}
 		if (!this.choosingParent) {
-			if (this.delegatedOnly) items = items.filter(item => item.aiDelegated || item.aiInherited);
+			if (this.delegatedOnly) items = items.filter(item => item.aiDelegated || item.aiInherited
+				|| (this.directorHome && item.developmentCompleted && !item.completedAt));
 			if (this.projectsOnly) items = items.filter(item => item.developmentProject);
 			// Relationships come from all loaded items, before any visibility filter.
 			if (this.hierarchyFilter === 'roots') items = items.filter(item => item.parent === null);
@@ -2064,7 +2077,7 @@ export class ArrangeView extends ItemView {
 			hint.toggleClass('is-overdue', !item.completedAt && item.date! < this.today);
 		}
 		const actionArea = row.createDiv('gvkit-arrange-actions');
-		if (!item.occurrenceOf && (item.aiDelegated || item.aiInherited))
+		if (!item.occurrenceOf && !item.completedAt && (item.aiDelegated || item.aiInherited || item.developmentCompleted))
 			delegationButton(actionArea, item, event => this.delegate(item, event));
 		for (const key of this.store.state.rowActions) {
 			if (dailyGoal && key === 'top' || !this.actionAvailable(key, item)) continue;
@@ -2409,7 +2422,11 @@ export class ArrangeView extends ItemView {
 	}
 	private delegate(item: ArrangeItem, _event: MouseEvent, pane = this.paneForItem(item.id)): void {
 		const enable = !(item.aiDelegated || item.aiInherited);
-		void this.runWithPaneSave(pane, () => this.store.setDelegation(item.id, enable));
+		const input = pane ? { title: pane.title.value, body: pane.body.value } : noteBase(item);
+		void this.run(async () => {
+			if (pane && !(await pane.saveForDelegation(enable))) return;
+			await this.store.setDelegation(item.id, enable, false, input);
+		});
 	}
 	private async runWithPaneSave(pane: DetailPane | null | undefined, action: () => Promise<unknown>): Promise<boolean> {
 		if (pane && !(await pane.save())) return false;
@@ -2715,6 +2732,7 @@ export class ArrangeView extends ItemView {
 		this.detail.toggleClass('is-full', this.full);
 		this.applyDetailPaneRatio();
 		if (!this.detail.hidden) for (const pane of opened) pane.revealLatestChild();
+		this.updateComposer();
 		this.syncDetailHistory?.(typeof historyIndex === 'number' ? historyIndex : undefined);
 		return true;
 	}
@@ -2941,8 +2959,14 @@ export class ArrangeView extends ItemView {
 		const initialized = await this.run(() => this.store.initialize());
 		if (initialized) new Notice('自御系统初始化完成，可以开始记录事项');
 	}
-	private async create(): Promise<void> {
-		if (this.choosingParent || this.busy || this.multi.size) return;
+	private async create(delegate = false): Promise<void> {
+		if (this.choosingParent || this.busy || this.creating || this.multi.size || this.composerComposing) return;
+		this.creating = true;
+		this.updateComposer();
+		try { await this.createFromDraft(delegate); }
+		finally { this.creating = false; this.updateComposer(); }
+	}
+	private async createFromDraft(delegate: boolean): Promise<void> {
 		const draft = this.input.value;
 		if (!draft.trim()) return;
 		const draftSnapshot = this.composerDraft();
@@ -2958,7 +2982,7 @@ export class ArrangeView extends ItemView {
 		this.showCreateTip('');
 		const saved = await this.run(async () => {
 			try {
-				id = await this.store.create(draft, parent, date, () => { parentRestored = true; }, draftSnapshot.repeat);
+				id = await this.store.create(draft, parent, date, () => { parentRestored = true; }, draftSnapshot.repeat, delegate);
 				if(parentRestored && parentSeries!==parent) this.selected=parentSeries;
 			}
 			catch (error) {

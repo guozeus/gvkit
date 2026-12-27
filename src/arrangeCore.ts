@@ -24,12 +24,20 @@ export interface ArrangeItem {
 	aiInherited?: boolean;
 	aiExcluded?: boolean;
 	aiPaused?: boolean;
+	aiHeld?: boolean;
+	assignmentId?: string;
 	pausedBy?: string;
+}
+
+export function canAssignChild(parent?: ArrangeItem): boolean {
+	return Boolean(parent && (parent.aiDelegated || parent.aiInherited)
+		&& !parent.aiPaused && !parent.aiHeld && !parent.pausedBy && !parent.completedAt
+		&& !parent.developmentCompleted && !parent.occurrenceOf);
 }
 
 /** Keep the latest feedback out of the editable owner text. */
 export function delegationNote(body: string) {
-	const divider = /^---[ \t]*\r?\n(?=(?:[ \t]*\r?\n)*【AI 回复】)/m.exec(body);
+	const divider = /^---[ \t]*\r?\n(?=(?:[ \t]*\r?\n)*(?:【AI 回复】|\*\*AI 进展|<!-- gvkit-director -->))/m.exec(body);
 	if (!divider) return { owner: body, feedback: '' };
 	const owner = body.slice(0, divider.index).replace(/(?:\r?\n){1,2}$/, '');
 	return { owner, feedback: body.slice(divider.index) };

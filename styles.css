@@ -232,7 +232,10 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange .gvkit-dismiss-keyboard > span svg { width: 14px; height: 14px; }
 /* Preserve icon space against the tablet host's horizontal button padding. */
 .gvkit-arrange .gvkit-arrange-composer > .gvkit-arrange-composer-date { position: absolute; right: 52px; bottom: calc(4px + var(--gvkit-arrange-composer-inset)); height: 40px; width: 40px; padding: 8px; }
-.gvkit-arrange .gvkit-arrange-composer-date[hidden] { display: none; }
+.gvkit-arrange .gvkit-arrange-composer > .gvkit-arrange-assign { position: absolute; right: 52px; bottom: calc(4px + var(--gvkit-arrange-composer-inset)); width: 40px; height: 40px; padding: 8px; color: var(--gvkit-arrange-submit-color, #2463b4); }
+.gvkit-arrange .gvkit-arrange-composer:has(.gvkit-arrange-assign:not([hidden])) textarea { padding-right: 148px; }
+.gvkit-arrange .gvkit-arrange-assign:not([hidden]) ~ .gvkit-arrange-composer-date { right: 96px; }
+.gvkit-arrange .gvkit-arrange-composer-date[hidden], .gvkit-arrange .gvkit-arrange-assign[hidden] { display: none; }
 .gvkit-arrange .gvkit-arrange-submit { position: absolute; bottom: calc(4px + var(--gvkit-arrange-composer-inset)); right: 8px; display: flex; align-items: center; justify-content: center; width: 40px; min-width: 40px; height: 40px; min-height: 40px; margin: 0; padding: calc((40px - var(--gvkit-arrange-submit-size, 24px)) / 2); border: 0; border-radius: 10px; background: var(--gvkit-arrange-submit-color, #2463b4); color: #fff; box-shadow: none; }
 .gvkit-arrange .gvkit-arrange-submit svg { flex-shrink: 0; width: var(--gvkit-arrange-submit-size, 24px); height: var(--gvkit-arrange-submit-size, 24px); }
 .gvkit-arrange .gvkit-arrange-submit[hidden] { display: none; }

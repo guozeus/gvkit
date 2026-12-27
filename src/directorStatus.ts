@@ -13,12 +13,13 @@ export const stages = {
 } as const;
 type Stage = keyof typeof stages;
 export type Wake = { id: string; at: number; round: number; why: string };
-export type Overview = { checked: number; published?: number; schedule?: Schedule; errors: number; states: Record<string, Stage>; wakes?: Wake[] };
+export type Overview = { checked: number; published?: number; schedule?: Schedule; errors: number; states: Record<string, Stage>;
+	inherited?: Record<string, string>; holds?: Record<string, string | null>; wakes?: Wake[] };
 
 const reasons = new Map(Object.entries({
 	new: '新交办，先核对是否已有人在办',
 	check: '再次核对是否已有承办',
-	change: '事项要求有更新',
+	change: '重新交办或确认了新要求',
 	family: '子项有变化，复核整体进度',
 	work: '确认无人承办，开始推进',
 	result: '承办会话交回结果，核实交付',
@@ -160,9 +161,8 @@ export function checkLabel(data: Overview | null | undefined) {
 	return health + ' · 上次检查 ' + last;
 }
 export function stageOf(item: ArrangeItem, data?: Overview | null): Stage {
-	if (item.aiPaused || item.pausedBy) return 'paused';
+	if (item.developmentCompleted) return 'review';
+	if (item.aiPaused || item.aiHeld || item.pausedBy) return 'paused';
 	const status = data?.states[item.id];
-	if (status === 'paused' || status === 'owner') return status;
-	if (item.developmentCompleted && status !== 'running') return 'review';
-	return status ?? 'waiting';
+	return status === 'review' && (item.aiDelegated || item.aiInherited) ? 'waiting' : status ?? 'waiting';
 }

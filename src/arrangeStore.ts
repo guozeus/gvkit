@@ -6,7 +6,8 @@ import { rewardRecord, rewardValue, type RewardRecord } from './arrangeRewards';
 import { App, getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder } from 'obsidian';
 import { createGvid, isUuidV7 } from './fileIdCore';
 import { ArrangeTrace, configFingerprint } from './arrangeTrace';
-import { delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
+import { readOverview } from './directorStatus';
+import { canAssignChild, delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
 import { mergeNoteText, type NoteBase, type NoteText } from './arrangeNote';
 import { plainArrangeTitle } from './formatting';
 
@@ -90,9 +91,13 @@ const titleMarkup = (title: string, markup: unknown): string =>
 	typeof markup === 'string' && plainArrangeTitle(markup).trim() === title.trim() ? markup : title;
 const occurrenceIdentity = (item: ArrangeItem): string => item.occurrenceId ?? item.repeatInstance ?? item.id;
 export function paneNote(item: ArrangeItem) {
-	return (item.aiDelegated || item.aiInherited || item.body.includes('[跟进会话](')) && !item.occurrenceOf
-		? delegationNote(item.body) : { owner: item.body, feedback: '' };
+	return item.occurrenceOf ? { owner: item.body, feedback: '' } : delegationNote(item.body);
 }
+function assignment(title: string, body: string, parent: string | null, instance?: string) {
+	return { ai_delegated: true, development_completed: false,
+		ai_assignment: { id: createGvid(), title, body: delegationNote(body).owner, parent, repeat_instance: instance ?? null } };
+}
+
 export function noteBase(item: ArrangeItem): NoteBase {
 	return { gvid: baseIdentity(item), occurrenceId: item.occurrenceId, repeatInstance: item.repeatInstance,
 		title: (item.titleMarkup ?? item.title).replace(/\r\n?/g, '\n'), body: paneNote(item).owner.replace(/\r\n?/g, '\n') };
@@ -408,7 +413,11 @@ export class ArrangeStore {
 				rewardPoints: rewardValue(fields.reward_points),
 				specialReminderAt: typeof fields.special_reminder_at === 'string' && Number.isFinite(Date.parse(fields.special_reminder_at)) ? fields.special_reminder_at : null,
 				pinned: fields.pinned === true, developmentCompleted: fields.development_completed === true,
-				aiExcluded: fields.ai_excluded === true, aiPaused: fields.ai_paused === true, aiDelegated: fields.ai_delegated === true, developmentProject: fields.development_project === true });
+				aiExcluded: fields.ai_excluded === true || fields.ai_delegated === false && fields.development_completed !== true, aiPaused: fields.ai_paused === true,
+				assignmentId: (fields.ai_assignment as {id?: string} | undefined)?.id,
+				aiDelegated: fields.ai_delegated === true && fields.development_completed !== true && !fields.completed_at
+					&& !fields.repeat_closed && (!fields.ai_assignment || (fields.ai_assignment as {repeat_instance?: string}).repeat_instance === (fields.repeat_instance ?? null)),
+				developmentProject: fields.development_project === true });
 			} catch (error) {
 				items.splice(startItems); rewards.splice(startRewards); archivedCompletions.splice(startArchived);
 				this.isolatedItems.set(file.path, '事项属性待确认');
@@ -438,20 +447,24 @@ export class ArrangeStore {
 		this.rewards = rewards.filter(reward => !this.isolatedItems.has(reward.path) && !this.uncertainIds.has(reward.id))
 			.map(({path, ...reward}) => reward);
 		state.order = pendingOrder(items, state.order);
+		// A live ancestor alone never enrolls children. Only display inheritance
+		// for a pre-upgrade assignment the director was already following.
+		const overview = await readOverview(this.app).catch(() => null);
 		for (const item of items) {
+			if (item.completedAt || item.developmentCompleted || item.occurrenceOf) continue;
+			item.aiHeld = overview?.holds?.[item.id] === (item.assignmentId ?? null);
+			const inherited = !item.aiDelegated && !item.aiExcluded && item.parent && overview?.inherited?.[item.id] === item.parent;
+			if (!item.aiDelegated && !inherited) continue;
 			const seen = new Set([item.id]);
 			let parent = item.parent;
 			let paused: string | undefined;
-			if (item.aiExcluded && !item.aiDelegated) continue;
 			while (parent && !seen.has(parent)) {
 				seen.add(parent);
 				const ancestor = byId.get(parent);
 				if (ancestor?.aiExcluded && !ancestor.aiDelegated) break;
+				if (inherited && (ancestor?.aiDelegated || ancestor?.developmentCompleted)) item.aiInherited = true;
 				if (ancestor?.aiPaused) paused = ancestor.id;
-				if (ancestor?.aiDelegated) {
-					item.aiInherited = true;
-					item.pausedBy = paused;
-				}
+				if (ancestor?.aiDelegated) item.pausedBy = paused;
 				parent = ancestor?.parent ?? null;
 			}
 		}
@@ -798,9 +811,7 @@ export class ArrangeStore {
 					throw Error('事项已变化，请刷新后重试');
 				const record = occurrence ?? fields;
 				const raw = occurrence?.body ?? body;
-				const parent = this.items.find(value => value.id === fields.parent);
-				const { owner, feedback } = paneNote({ ...item, body: raw, aiDelegated: fields.ai_delegated === true,
-					aiInherited: fields.ai_excluded !== true && (parent?.aiDelegated || parent?.aiInherited) });
+				const { owner, feedback } = paneNote({ ...item, body: raw });
 				const diskTitle = titleMarkup(typeof record.title === 'string' ? record.title : file.basename, record.title_markup).replace(/\r\n?/g, '\n');
 				const diskBody = owner.replace(/\r\n?/g, '\n');
 				const title = mergeNoteText(base.title, local.title, diskTitle);
@@ -819,6 +830,13 @@ export class ArrangeStore {
 			}
 			if (occurrence) Object.assign(occurrence, changes);
 			else {
+				// Single and batch mark changes cannot revive an old grant.
+				if ('development_completed' in changes && (fields.ai_delegated === true || item.aiInherited || fields.ai_paused === true)) {
+					fields.ai_delegated = false;
+					fields.ai_excluded = true;
+					delete fields.ai_paused;
+				}
+				if ('parent' in changes && fields.ai_delegated !== true) fields.ai_excluded = true;
 				Object.assign(fields, changes);
 				const reopened = (fields.repeat_reopened as RepeatCompletion[] | undefined)?.find(value => value.id === fields.repeat_instance);
 				if (reopened) {
@@ -831,11 +849,12 @@ export class ArrangeStore {
 		return written;
 	}
 
-	create(title: string, parent: string | null, date: string | null = null, onParentRestored?: () => void, repeat: RepeatRule | null = null): Promise<string> {
+	create(title: string, parent: string | null, date: string | null = null, onParentRestored?: () => void, repeat: RepeatRule | null = null, delegate = false): Promise<string> {
 		return this.serial('create', async () => {
 			if (this.canInitialize) throw Error('请先初始化自御系统');
 			if (!title.trim()) throw Error('请填写事项');
 			const chosenParent = this.items.find(value => value.id === parent);
+			if (delegate && !canAssignChild(chosenParent)) throw Error('上级交办已变化，输入已保留');
 			if (chosenParent?.occurrenceOf) parent = chosenParent.occurrenceOf;
 			await this.requireFolder(TODO);
 			await this.requireFolder('settings/gvkit');
@@ -853,8 +872,11 @@ export class ArrangeStore {
 				if (completedParent) await this.changeCompletion(completedParent.id, false, undefined, (before, after) => { parentUndo = {before, after}; });
 				// The Markdown item is the durable source of truth. Save it before
 				// the optional global-order update so an order conflict cannot block creation.
+				const instance = repeat ? createGvid() : undefined;
 				await this.app.vault.create(path, markdown({ gvid: id, gvkit_arrange: true,
-					title: title.trim(), parent, date, completed_at: null, pinned: false, ...(repeat ? {repeat,repeat_instance:createGvid()} : {}) }, ''));
+					title: title.trim(), parent, date, completed_at: null, pinned: false,
+					...(repeat ? { repeat, repeat_instance: instance } : {}),
+					...(delegate ? assignment(title.trim(), '', parent, instance) : { ai_excluded: true }) }, ''));
 				if (!this.configIssue) {
 					this.state.order = moveInOrder(this.state.order, this.items, id);
 					await this.saveState('create', { kind: 'move', ids: [id], pins: this.pins() });
@@ -1219,16 +1241,22 @@ export class ArrangeStore {
 			await this.load();
 		});
 	}
-	setDelegation(id: string, delegated: boolean | null, paused = false): Promise<void> {
+	setDelegation(id: string, delegated: boolean | null, paused = false, input?: NoteText): Promise<void> {
 		return this.serial('setDelegation', async () => {
 			try {
 				await this.app.vault.process(this.file(id), source => {
 					const { fields, body } = documentParts(source);
 					if (fields.gvid !== id || fields.gvkit_arrange !== true) throw Error();
-					if (delegated !== null) {
-						fields.ai_delegated = delegated;
-						if (!delegated && this.items.find(i => i.id === id)?.aiInherited) fields.ai_excluded = true;
-						else delete fields.ai_excluded;
+					if (delegated) {
+						const item = this.items.find(i => i.id === id);
+						if (!item || fields.completed_at || fields.repeat_closed || item.occurrenceOf) throw Error();
+						const title = input ? plainArrangeTitle(input.title).trim() : item.title;
+						if (!title) throw Error();
+						Object.assign(fields, assignment(title, input?.body ?? body, item.parent, item.repeatInstance));
+						delete fields.ai_excluded;
+					} else if (delegated === false) {
+						fields.ai_delegated = false;
+						fields.ai_excluded = true;
 					}
 					if (delegated === null || !delegated || fields.ai_paused === true) fields.ai_paused = paused;
 					return markdown(fields, body);

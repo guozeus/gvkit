@@ -347,7 +347,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(window.getComputedStyle(button()).backgroundColor, '#2563eb');
 			const reopened = new ArrangeStore(app); await reopened.load();
 			const saved = reopened.items.find((item: any) => item.id === grand);
-			assert.equal(saved.aiDelegated, true, 'reopened delegation'); assert.equal(saved.developmentCompleted, true, 'reopened execution');
+			assert.equal(saved.aiDelegated, true, 'reopened delegation'); assert.equal(saved.developmentCompleted, false, 'explicit re-delegation starts a new action');
 			assert.equal(saved.developmentProject, false); assert.equal(saved.completedAt, null);
 			assert.equal(saved.body, '本人原文\n---\n保留');
 			const ids = () => view.mainListItems().map((item: any) => item.id);
@@ -396,10 +396,11 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.match(bar.textContent!, /检查出错/);
 			await vault.process(statusFile, () => statusBefore);
 			await view.refreshDirector();
-			assert.match(root.textContent!, /办公室主任.*运行正常.*等待我验收/);
+			assert.match(root.textContent!, /办公室主任.*运行正常.*等待执行/);
 			// This is the real director home. Old snapshots never mean zero wakes.
 			assert.match(view.list.textContent, /等待唤醒记录同步/); assert.doesNotMatch(view.list.textContent,/未唤醒模型/);
-			const stamp = Math.floor(Date.now()/1000);
+			// The two snapshots represent the same check, even across a clock tick.
+			const stamp = JSON.parse(statusBefore.split('\n')[1]!).checked;
 			const log = [
 				{ id:grand, at:stamp-60, round:1, why:'new' },
 				{ id:first, at:stamp-5, round:1, why:'work' },
@@ -464,7 +465,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(wakeEl('.gvkit-wake-detail'),null);
 			await vault.process(statusFile, () => logSnapshot([{id:grand,round:0}]));
 			await view.refreshDirector();
-			assert.match(view.list.textContent,/唤醒明细更新于.*3 次.*等待我验收/);
+			assert.match(view.list.textContent,/唤醒明细更新于.*3 次.*等待执行/);
 			await vault.process(statusFile, () => logSnapshot([]));
 			await view.refreshDirector();
 			assert.match(view.list.textContent,/近 24 小时未唤醒模型/);
@@ -518,7 +519,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(reopened.items.find((i: any) => i.id === grand).aiDelegated, false);
 			assert.equal(reopened.items.find((i: any) => i.id === grand).title, '取消交办时保留已写标题');
 			assert.equal(reopened.items.find((i: any) => i.id === grand).body, saved.body);
-			assert.equal(reopened.items.find((i: any) => i.id === grand).developmentCompleted, true);
+			assert.equal(reopened.items.find((i: any) => i.id === grand).developmentCompleted, false);
 			await click();
 			assert.equal(button().getAttribute('aria-pressed'), 'true');
 			assert.equal(window.menus?.length ?? 0, menuCount);
@@ -541,25 +542,112 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await view.select(null);
 			await store.setDelegation(parent, true);
 			const added = await store.create('新增下级', grand);
-			assert.deepEqual(new Set(ids()), new Set([parent, first, grand, added]));
+			assert.deepEqual(new Set(ids()), new Set([parent, grand]));
+			await store.setParent(added, parent);
+			assert.deepEqual(new Set(ids()), new Set([parent, grand]));
+			// Pre-upgrade, already followed child remains visible with its old controls.
+			const legacy = vault.getFileByPath(store.items.find((i: any) => i.id === first)!.path);
+			const fieldsOf = (source: string) => JSON.parse(source.split('\n---')[0]!.slice(4));
+			await vault.process(legacy, raw => {
+				const fields = fieldsOf(raw); delete fields.ai_excluded;
+				return '---\n' + JSON.stringify(fields) + '\n---\n';
+			});
+			await vault.process(statusFile, () => statusBefore.replace('"states":', '"inherited":'+JSON.stringify({[first]:parent})+',"states":'));
 			await store.setDelegation(first, null, true);
 			assert.equal(store.items.find(item => item.id === grand)?.pausedBy, first);
 			await store.setDelegation(parent, false);
 			assert.equal(store.items.find(item => item.id === grand)?.pausedBy, undefined);
-			assert.deepEqual(new Set(ids()), new Set([grand, added]));
+			assert.ok(!store.items.find(item => item.id === first)?.aiInherited, 'cancel wins over stale inheritance');
 			await store.setDelegation(first, null, false);
 			await store.setDelegation(parent, true);
 			await view.reload();
 			await view.select(first);
 			assert.equal(button().getAttribute('aria-pressed'), 'true');
-			assert.match(view.list.textContent, /需要我处理.*等待我验收/);
+			assert.match(view.list.textContent, /需要我处理.*等待执行/);
 			await click();
 			assert.equal(button().getAttribute('aria-pressed'), 'false');
-			assert.deepEqual(new Set(ids()), new Set([parent, grand, added]));
+			assert.deepEqual(new Set(ids()), new Set([parent, grand]));
 			await view.reload();
-			assert.deepEqual(new Set(ids()), new Set([parent, grand, added]));
+			assert.deepEqual(new Set(ids()), new Set([parent, grand]));
 			await click();
 			assert.equal(button().getAttribute('aria-pressed'), 'true');
+			const draft = (value: string) => {
+				view.input.value = value;
+				view.input.dispatchEvent(new window.Event('input'));
+			};
+			draft('只创建');
+			assert.equal(view.assignButton.hidden, false);
+			assert.equal(view.assignButton.dataset.icon, 'bot');
+			assert.equal(view.createButton.dataset.icon, 'arrow-up');
+			await view.select(added);
+			assert.equal(view.assignButton.hidden, true, 'no grandparent fallback');
+			await view.select(null);
+			assert.equal(view.assignButton.hidden, true);
+			await view.select(first);
+			const byTitle = (title: string) => store.items.find((item: any) => item.title === title);
+			const created: any[] = [], createFile = vault.create;
+			vault.create = async (path, raw) => {
+				if (path.startsWith('安排/待执行/')) created.push(fieldsOf(raw));
+				return createFile(path, raw);
+			};
+			view.createButton.click();
+			await waitFor(() => !view.creating);
+			assert.equal(created.length, 1);
+			assert.equal(created[0].ai_delegated, undefined);
+			assert.equal(created[0].ai_excluded, true);
+			assert.ok(!byTitle('只创建')?.aiInherited);
+			draft('快捷创建');
+			view.input.dispatchEvent(new window.KeyboardEvent('keydown', { key:'Enter', ctrlKey:!desktop, metaKey:desktop }));
+			await waitFor(() => !view.creating);
+			assert.equal(created.length, 2);
+			assert.ok(!created[1].ai_delegated);
+			draft('一键交办');
+			view.assignButton.click(); view.assignButton.click(); view.createButton.click();
+			draft('下一条草稿');
+			await waitFor(() => !view.creating);
+			assert.equal(created.length, 3, 'one file, including during the draft write');
+			assert.equal(created[2].ai_delegated, true);
+			assert.equal(created[2].parent, first);
+			assert.equal(created[2].ai_assignment.title, '一键交办');
+			assert.ok(created[2].ai_assignment.id);
+			assert.equal(view.input.value, '下一条草稿');
+			vault.create = createFile;
+			await store.setDelegation(first, null, true);
+			await view.reload();
+			assert.equal(view.assignButton.hidden, true);
+			await assert.rejects(store.create('不应创建',first,null,undefined,null,true), /上级交办已变化/);
+			await store.setDelegation(first, null, false);
+			await store.toggleDevelopmentCompleted(first);
+			await view.reload();
+			assert.equal(view.assignButton.hidden, true);
+			assert.equal(button().getAttribute('aria-pressed'), 'false');
+			assert.match(view.list.textContent, /等待我验收/);
+			assert.equal(byTitle('一键交办').aiDelegated, true);
+			await view.select(created[0].gvid);
+			view.currentPane.title.value = '写完后的标题';
+			view.currentPane.body.value = '点下时的附注';
+			button().click();
+			view.currentPane.body.value = '交办后继续写';
+			await waitFor(() => !view.busy);
+			const originalFile = vault.getFileByPath(byTitle('写完后的标题').path);
+			const assigned = fieldsOf(await vault.read(originalFile)).ai_assignment;
+			assert.equal(assigned.title, '写完后的标题');
+			assert.equal(assigned.body, '点下时的附注');
+			await view.select(null);
+			assert.ok((await vault.read(originalFile)).endsWith('交办后继续写'));
+			await vault.process(originalFile, raw => raw.replace('"development_completed": false', '"development_completed": true') +
+				'\n\n---\n【AI 回复】交付记录 [跟进会话](https://example.org/1)');
+			await view.reload(); await view.select(created[0].gvid);
+			assert.equal(button().getAttribute('aria-pressed'), 'false', 'historical active flag is spent');
+			assert.ok(view.currentPane.completeInput.classList.contains('is-development-completed'));
+			view.currentPane.body.value = '新内容';
+			await click();
+			const again = fieldsOf(await vault.read(originalFile));
+			assert.equal(again.development_completed, false);
+			assert.notEqual(assigned.id, again.ai_assignment.id);
+			assert.equal(again.ai_assignment.body, '新内容');
+			assert.ok((await vault.read(originalFile)).includes('【AI 回复】交付记录'));
+			draft('');
 			await view.select(null);
 			await toggleHome();
 			assert.equal(bar.hidden,true); assert.equal(bot.getAttribute('aria-pressed'),'false');
