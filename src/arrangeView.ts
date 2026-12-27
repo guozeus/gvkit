@@ -48,8 +48,12 @@ function iconButton(parent: HTMLElement, label: string, icon: string, action: (e
 	return button;
 }
 
+function delegationPaused(item: ArrangeItem) {
+	return (item.aiDelegated || item.aiInherited) && (item.aiPaused || item.aiHeld || item.pausedBy);
+}
+
 function delegationButton(parent: HTMLElement, item: ArrangeItem, click: (event: MouseEvent) => void) {
-	const paused = (item.aiDelegated || item.aiInherited) && (item.aiPaused || item.aiHeld || item.pausedBy);
+	const paused = delegationPaused(item);
 	const label = paused ? '已暂停跟进' : item.aiDelegated ? '已交办 AI' : item.aiInherited ? '随上级交办' : '交办给 AI';
 	const button = iconButton(parent, label, paused ? 'circle-pause' : 'bot', click);
 	button.addClass('gvkit-delegation');
@@ -2041,6 +2045,11 @@ export class ArrangeView extends ItemView {
 		const complete = row.createEl('input', { type: 'checkbox', attr: { 'aria-label': `${item.completedAt ? '撤销完成' : '完成'}：${item.title}` } });
 		complete.checked = Boolean(item.completedAt);
 		complete.toggleClass('is-development-completed', Boolean(item.developmentCompleted && !item.completedAt));
+		if (!item.occurrenceOf && !item.completedAt && !item.developmentCompleted && (item.aiDelegated || item.aiInherited)) {
+			complete.addClass('is-ai-delegated');
+			complete.title = delegationPaused(item) ? '已暂停跟进' : item.aiDelegated ? '已交办 AI' : '随上级交办';
+			complete.setAttribute('aria-description', complete.title);
+		}
 		complete.onclick = event => {
 			event.stopPropagation(); complete.checked = Boolean(item.completedAt);
 			void this.toggleComplete(item.id, complete.getBoundingClientRect());
@@ -2077,7 +2086,7 @@ export class ArrangeView extends ItemView {
 			hint.toggleClass('is-overdue', !item.completedAt && item.date! < this.today);
 		}
 		const actionArea = row.createDiv('gvkit-arrange-actions');
-		if (!item.occurrenceOf && !item.completedAt && (item.aiDelegated || item.aiInherited || item.developmentCompleted))
+		if (!item.occurrenceOf && !item.completedAt && delegationPaused(item))
 			delegationButton(actionArea, item, event => this.delegate(item, event));
 		for (const key of this.store.state.rowActions) {
 			if (dailyGoal && key === 'top' || !this.actionAvailable(key, item)) continue;
@@ -2470,6 +2479,8 @@ export class ArrangeView extends ItemView {
 			button.onclick = () => { modal.close(); action(); };
 			return row;
 		};
+		if (!pane && !item.occurrenceOf && !item.completedAt && (item.aiDelegated || item.aiInherited || item.developmentCompleted))
+			entry(item.aiDelegated || item.aiInherited ? '取消交办' : '交办给 AI', 'bot', () => this.delegate(item, event));
 		for (const key of ARRANGE_ACTIONS) {
 			const scoped = source !== 'main' || Boolean(pane);
 			const title = key === 'pin' && item.pinned ? (item.parent && !scoped ? '取消主列表钉住' : '取消钉住')

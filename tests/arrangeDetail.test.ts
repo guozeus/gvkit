@@ -471,7 +471,9 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.match(view.list.textContent,/近 24 小时未唤醒模型/);
 			await vault.process(statusFile, () => statusBefore);
 			await view.refreshDirector();
-			assert.ok(view.list.querySelector('[data-id="' + grand + '"] .gvkit-delegation'));
+			const delegatedRow = view.list.querySelector('[data-id="' + grand + '"]');
+			assert.ok(delegatedRow.querySelector('input[type="checkbox"].is-ai-delegated:not(:checked)'));
+			assert.equal(delegatedRow.querySelector('.gvkit-delegation'), null);
 			assert.match(bar.textContent!, /已交办 AI/);
 			const control = bar.querySelector<HTMLButtonElement>('.gvkit-director-schedule')!;
 			assert.equal(control.hidden,true);

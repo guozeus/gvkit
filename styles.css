@@ -201,6 +201,16 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange-icon svg { width: 19px; height: 19px; }
 .gvkit-arrange-row .gvkit-arrange-icon svg { width: var(--gvkit-arrange-row-icon, 19px); height: var(--gvkit-arrange-row-icon, 19px); }
 .gvkit-arrange .gvkit-arrange-icon.is-active { color: var(--interactive-accent); }
+.gvkit-arrange-row > input[type="checkbox"].is-ai-delegated:not(:checked) {
+  appearance: none; -webkit-appearance: none; position: relative; overflow: visible;
+  box-sizing: border-box; border: 2px solid #ed4894; border-radius: 22%; box-shadow: none;
+  background: transparent;
+}
+.gvkit-arrange-row > input[type="checkbox"].is-ai-delegated:not(:checked)::after { display: none; }
+.gvkit-arrange-row > input[type="checkbox"].is-ai-delegated:not(:checked)::before {
+  content: ""; position: absolute; inset: calc(-2px - var(--gvkit-arrange-checkbox, 22px) * 0.22727); pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-5 -5 32 32'%3E%3Cpath fill='none' stroke='%23ed4894' stroke-width='2' stroke-linecap='round' d='M11 1v-5H8M-2 9v5M24 9v5'/%3E%3Cpath stroke='%23ed4894' stroke-width='2.6' stroke-linecap='round' d='M7.5 10v3M14.5 10v3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .gvkit-arrange input[type="checkbox"].is-development-completed:not(:checked) { appearance: none; -webkit-appearance: none; border: 2px solid #2563eb; background: transparent; box-shadow: none; }
 .gvkit-arrange input[type="checkbox"].is-development-completed:not(:checked)::after { display: none; }
 .gvkit-arrange-item-menu .gvkit-arrange-menu-action.is-active { color: #2563eb; }
