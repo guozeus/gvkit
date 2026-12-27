@@ -327,7 +327,7 @@ export class ArrangeBodyEditor {
 	readonly editor: EditorView;
 	readonly dom: HTMLElement;
 	private hint: string;
-	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, selectionChanged: () => void = () => {}, openItem?: (id: string) => void) {
+	constructor(parent: HTMLElement, value: string, hint: string, app: App, path: string, component: Component, changed: () => void, caretChanged: () => void = () => {}, selectionChanged: () => void = () => {}, openItem?: (id: string, message?: string, instance?: string) => void) {
 		this.hint = hint;
 		const parsed = StateField.define<DecorationSet>({
 			create: state => parsedDocument(state, app, path, component),
@@ -357,7 +357,8 @@ export class ArrangeBodyEditor {
 				event.preventDefault();
 				if (openItem && href.startsWith(itemLinkPrefix)) {
 					event.stopPropagation();
-					openItem(new URL(href).searchParams.get('item') ?? '');
+					const params = new URL(href).searchParams;
+					openItem(params.get('item') ?? '', params.get('message') ?? undefined, params.get('instance') ?? undefined);
 				} else if (/^[a-z][a-z0-9+.-]*:/i.test(href)) window.open(href, '_blank');
 				else void app.workspace.openLinkText(href, path, event.ctrlKey || event.metaKey);
 				return true;

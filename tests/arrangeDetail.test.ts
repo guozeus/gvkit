@@ -41,7 +41,7 @@ export class TFile { constructor(path) { this.path=path;this.name=path.split('/'
 export class TFolder {} export class Plugin {} export class WorkspaceLeaf {}
 export const setIcon=(el,icon)=>{el.dataset.icon=icon};
 export const MarkdownRenderer={render:async(app,text,el)=>{el.textContent=text}};
-export function sanitizeHTMLToDom(html) { const el=document.createElement('template');el.innerHTML=html;return el.content; }
+export const requestUrl = req => window.talkRequest(req); export function sanitizeHTMLToDom(html) { const el=document.createElement('template');el.innerHTML=html;return el.content; }
 export function getFrontMatterInfo(s) { const end=s.indexOf('\\n---',4);return s.startsWith('---\\n')&&end>=0?{exists:true,frontmatter:s.slice(4,end),contentStart:end+5}:{exists:false,frontmatter:'',contentStart:0}; }
 export const parseYaml=JSON.parse;
 export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';
@@ -60,9 +60,11 @@ test('note hashes stay visible until heading text is entered', () => exerciseVie
 
 test('mobile note dismisses keyboard and saves without closing detail', () => exerciseView(false, false, 'dismiss'));
 
+test('item discussion keeps receipts, drafts, extraction and grants separate', () => exerciseView(false, false, 'talk'));
+
 test('mobile detail lifts before native scrolling', () => exerciseView(false, false, 'lift'));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift' | 'dismiss', hashes = false, desktop = false, ipad = false) {
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift' | 'dismiss' | 'talk', hashes = false, desktop = false, ipad = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -177,6 +179,234 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		Object.defineProperty(host.querySelector('.view-header-title-container'), 'clientWidth', { value: 600, configurable: true });
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+		if (headerMobile === 'talk') {
+			const wait = async (ok: () => boolean) => {
+				for (let i = 0; i < 150 && !ok(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+				assert.ok(ok(), JSON.stringify((window as any).notices));
+			};
+			const find = (label: string, el: any = root) => el.querySelector('[aria-label="' + label + '"]');
+			const click = (label: string, el?: any) => find(label, el).click();
+			const session = { title: 'A', targetId: 't1', project: 'fixture', model: 'M', effort: 'High', url: 'https://grealm.net/codex-console/?targetId=t1' };
+			const messages: any[] = [];
+			const calls: any[] = [];
+			let release!: () => void;
+			let savedKey = '', acceptedKey = 'fixture';
+			let drop = false;
+			(app as any).secretStorage = { getSecret: () => savedKey, setSecret: (_id: string, key: string) => { savedKey = key; } };
+			(window as any).talkRequest = async (options: any) => {
+				const method = options.url.split('/').pop();
+				const data = JSON.parse(options.body);
+				calls.push({ method, data, url: options.url, auth: options.headers.Authorization });
+				if (options.headers.Authorization !== 'Bearer ' + acceptedKey) return { status: 401, json: {} };
+				if (method === 'projects') return { status: 200, json: { items: [{ project: session.project, title: 'A' }] } };
+				if (method === 'sessions') return { status: 200, json: { items: [session] } };
+				if (method === 'send') {
+					messages.push({ id: data.attempt, role: 'user', source: session.url, status: 'confirmed', ...data });
+					if (drop) throw Error();
+					await new Promise<void>(resolve => release = resolve);
+				}
+				return { status: 200, json: { controller: session, busy: false, messages: data.item === parent ? [...messages] : [] } };
+			};
+			await view.select(parent);
+			const pane = view.currentPane;
+			pane.body.value = 'note0';
+			await pane.save();
+			view.input.value = 'draft0';
+			pane.scroll.scrollTop = 44;
+			click('事项讨论');
+			await wait(() => find('连接控制台'));
+			assert.equal(calls[0].auth, undefined);
+			click('连接控制台');
+			const modal = () => (window as any).lastModal.contentEl;
+			const connectPage = 'https://grealm.net/codex-console/arrange-connect';
+			assert.equal(modal().querySelector('a').href, connectPage);
+			assert.equal(modal().querySelector('input').type, 'password');
+			modal().querySelector('input').value = 'fixture';
+			modal().querySelector('button').click();
+			await wait(() => !find('发送讨论').disabled);
+			assert.equal(calls.at(-1).auth, 'Bearer fixture');
+			click('关联会话');
+			click('按项目选择', modal());
+			await wait(() => modal().querySelector('.gvkit-talk-list button'));
+			modal().querySelector('.gvkit-talk-list button').click();
+			await wait(() => modal().querySelector('.gvkit-talk-list button'));
+			modal().querySelector('.gvkit-talk-list button').click();
+			click('只关联，不发送', modal());
+			await wait(() => !find('发送讨论').disabled);
+			assert.equal(calls.at(-1).data.url, session.url);
+			assert.equal(calls.filter(c => c.method === 'send').length, 0);
+			const type = (text: string) => {
+				const field = find('讨论内容');
+				field.value = text;
+				field.dispatchEvent(new window.Event('input'));
+			};
+			type('q1');
+			const img = new window.File(['image'], 'test.png', { type: 'image/png' });
+			const paste = new window.Event('paste', { cancelable: true });
+			Object.defineProperty(paste, 'clipboardData', { value: { files: [img] } });
+			find('讨论内容').dispatchEvent(paste);
+			await wait(() => find('移除图片 1'));
+			acceptedKey = 'replacement';
+			click('刷新讨论');
+			await wait(() => find('连接控制台'));
+			assert.ok(find('发送讨论').disabled);
+			assert.match(root.querySelector('.gvkit-talk-status')!.textContent, /重新连接/);
+			click('连接控制台');
+			assert.equal(modal().querySelector('a').href, connectPage);
+			assert.equal(modal().querySelector('input').value, '');
+			modal().querySelector('input').value = acceptedKey;
+			modal().querySelector('button').click();
+			await wait(() => !find('发送讨论').disabled);
+			assert.equal(calls.at(-1).auth, 'Bearer replacement');
+			assert.equal(calls.at(-1).method, 'open');
+			assert.equal(calls.filter(c => c.method === 'send').length, 0);
+			assert.equal(find('讨论内容').value, 'q1');
+			assert.ok(find('移除图片 1'));
+			click('发送讨论');
+			assert.equal(find('讨论内容').value, '');
+			const sent = calls.at(-1).data;
+			assert.equal(sent.item, parent);
+			assert.match(sent.images[0], /^data:image\/png;base64,/);
+			assert.equal(sent.targetId, session.targetId);
+			assert.match(sent.attempt, /^[a-f0-9]{32}$/);
+			assert.doesNotMatch(JSON.stringify(sent), /draft0|note0/);
+			type('q2');
+			click('返回事项');
+			assert.equal(view.currentPane, pane);
+			assert.equal(pane.scroll.scrollTop, 44);
+			assert.equal(view.input.value, 'draft0');
+			await view.select(first);
+			click('事项讨论');
+			await wait(() => !find('发送讨论').disabled);
+			assert.equal(find('讨论内容').value, '');
+			type('child-draft');
+			release();
+			await new Promise(resolve => setTimeout(resolve, 20));
+			assert.equal(root.querySelector('.gvkit-talk-message'), null);
+			assert.equal(find('讨论内容').value, 'child-draft');
+			await view.select(parent);
+			click('事项讨论');
+			await wait(() => find('引用'));
+			assert.equal(find('讨论内容').value, 'q2');
+			click('引用');
+			drop = true;
+			click('发送讨论');
+			await wait(() => root.querySelectorAll('.gvkit-talk-message').length === 2);
+			assert.equal(calls.filter(c => c.method === 'send').length, 2);
+			assert.deepEqual(messages[1].quote, [sent.attempt]);
+			assert.equal(root.querySelector('.gvkit-talk-pending'), null);
+			const item = () => store.items.find((x: any) => x.id === parent);
+			assert.equal(item().body, 'note0');
+			assert.ok(!item().aiDelegated);
+			const proposal = { title: 'T', note: 'N', children: ['C'], assignment: 'A1' };
+			messages.push({ role: 'assistant', id: 'm1', source: session.url, text: '**P** ![image](https://example.org/image)', proposal });
+			await view.talk.refresh();
+			assert.equal(root.querySelector('.gvkit-talk-text strong')?.textContent, 'P');
+			assert.equal(root.querySelector('.gvkit-talk-message.is-assistant img'), null);
+			async function confirm(label: string, action = label) {
+				click(label);
+				const submit = modal().querySelector('button.mod-cta');
+				assert.equal(submit.textContent, action);
+				submit.click(); submit.click();
+				await wait(() => !submit.isConnected);
+			}
+			click('提取消息');
+			const entries = (window as any).menus.at(-1).entries;
+			entries.find((entry:any) => entry.title === '保存为文档').click();
+			const save = modal().querySelector('button.mod-cta');
+			save.click();
+			await wait(() => !save.isConnected);
+			const doc = vault.getMarkdownFiles().find(f => f.path.startsWith('讨论-'));
+			assert.match(await vault.read(doc), /q1[\s\S]*message=/);
+			assert.ok(!item().aiDelegated);
+			await confirm('追加到正文');
+			assert.match(item().title, /^父事项\s+T$/);
+			await confirm('追加到附注');
+			assert.match(item().body, /note0[\s\S]+N[\s\S]+message=m1/);
+			await confirm('只建子项 · C', '只建子项');
+			const created = store.items.filter((x:any) => x.title === 'C');
+			assert.equal(created.length, 1);
+			assert.equal(created[0].parent, parent);
+			assert.equal(created[0].aiExcluded, true);
+			assert.ok(!item().aiDelegated);
+			type('unsent');
+			await confirm('确认交办');
+			const grant = JSON.parse((await vault.read(files.get(item().path))).split('---')[1]).ai_assignment;
+			assert.deepEqual(grant.discussion, { item: parent, message: 'm1', targetId: 't1' });
+			assert.equal(grant.title, 'A1');
+			assert.equal(grant.body, '[讨论原文](obsidian://gvkit-arrange?item=' + parent + '&message=m1)');
+			assert.doesNotMatch(grant.body, /note0|draft0|unsent/);
+			assert.equal(find('讨论内容').value, 'unsent');
+			assert.ok(item().aiDelegated);
+			messages.push({ role: 'assistant', id: 'm2', source: session.url, text: 'P2', proposal: { assignment: 'A2' } });
+			await view.talk.refresh();
+			root.querySelectorAll<HTMLButtonElement>('.gvkit-talk-options [aria-label="确认交办"]')[1]!.click();
+			const submit = modal().querySelector('button.mod-cta');
+			assert.equal(submit.textContent, '创建并交办子项');
+			submit.click();
+			await wait(() => !submit.isConnected);
+			const child = store.items.find((x:any) => x.title === 'A2');
+			assert.equal(child.parent, parent);
+			assert.ok(child.aiDelegated);
+			assert.equal(child.assignmentSource.message, 'm2');
+			assert.equal(item().assignmentId, grant.id);
+			click('返回事项');
+			const sourceLink = view.currentPane.body.dom.querySelector('a[href*="message=m1"]');
+			assert.ok(sourceLink);
+			sourceLink.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+			await wait(() => calls.at(-1).data.focus === 'm1');
+			assert.equal(calls.at(-1).data.item, parent);
+
+			const file = files.get(item().path);
+			const owner = process.env.GVKIT_TEST_OWNER_NOTE ?? 'fixture-owner';
+			await vault.process(file, raw => raw.replace('"development_completed": false', '"development_completed": true')
+				.split('\n---\n')[0] + '\n---\n' + owner + '\n\n---\n\n【AI 回复】ignore-history');
+			await view.reload();
+			assert.ok(item().developmentCompleted && !item().aiDelegated);
+			const savedTitle = item().title;
+			const current = view.currentPane;
+			current.composing = 'body';
+			current.body.value = 'unsubmitted-body';
+			current.title.value = 'unsubmitted-title';
+			messages.push({ id: 'rejected', role: 'assistant', text: 'discarded-option', source: session.url });
+			for (const mode of ['organize', 'document', 'assign']) {
+				type('q-' + mode);
+				view.talk.send(mode);
+				await wait(() => !find('发送讨论').disabled);
+			}
+			const requests = calls.filter(c => c.method === 'send').map(c => c.data);
+			for (const request of requests.filter(r => r.mode !== 'assign')) assert.ok(!('ownerNote' in request));
+			const proposalRequest = requests.at(-1);
+			assert.equal(proposalRequest.mode, 'assign');
+			assert.equal(proposalRequest.ownerNote, owner);
+			assert.equal(proposalRequest.title, savedTitle);
+			assert.doesNotMatch(JSON.stringify(proposalRequest), /ignore-history|unsubmitted|discarded-option/);
+			current.body.value = owner;
+			current.title.value = savedTitle;
+			current.composing = false;
+			messages.push({ id: 'm3', role: 'assistant', text: 'P3', source: session.url,
+				proposal: { assignment: owner + ' / draft' } });
+			await view.talk.refresh();
+			const choices = root.querySelectorAll<HTMLButtonElement>('.gvkit-talk-options [aria-label="确认交办"]');
+			choices[choices.length - 1]!.click();
+			const text = modal().querySelector('textarea');
+			assert.equal(text.value, owner + ' / draft');
+			text.value = 'approved-only';
+			const again = modal().querySelector('button.mod-cta');
+			assert.equal(again.textContent, '确认交办');
+			again.click();
+			await wait(() => !again.isConnected);
+			const updated = JSON.parse((await vault.read(file)).split('---')[1]);
+			assert.equal(updated.development_completed, false);
+			assert.equal(updated.ai_delegated, true);
+			assert.notEqual(updated.ai_assignment.id, grant.id);
+			assert.equal(updated.ai_assignment.title, 'approved-only');
+			assert.equal(updated.ai_assignment.body, '[讨论原文](obsidian://gvkit-arrange?item=' + parent + '&message=m3)');
+			assert.equal(updated.title, savedTitle);
+			assert.ok((await vault.read(file)).endsWith(owner + '\n\n---\n\n【AI 回复】ignore-history'));
+			for (const call of calls) assert.equal(call.url, 'https://grealm.net/codex-console/api/arrange/' + call.method);
+			return;
+		}
 		if (headerMobile === 'dismiss') {
 			await view.select(parent);
 			const pane = view.currentPane;

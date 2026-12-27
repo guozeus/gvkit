@@ -24,7 +24,7 @@ export class TFile { constructor(path){this.path=path;this.name=path.split('/').
 export class TFolder {} export class Plugin {} export class WorkspaceLeaf {}
 export const setIcon=(el,icon)=>{el.dataset.icon=icon};
 export const MarkdownRenderer={render:async(app,text,el)=>{el.textContent=text}};
-export function sanitizeHTMLToDom(html){const el=document.createElement('template');el.innerHTML=html;return el.content;}
+export const requestUrl = req => window.talkRequest(req); export function sanitizeHTMLToDom(html){const el=document.createElement('template');el.innerHTML=html;return el.content;}
 export function getFrontMatterInfo(s){const end=s.indexOf('\\n---',4);return s.startsWith('---\\n')&&end>=0?{exists:true,frontmatter:s.slice(4,end),contentStart:end+5}:{exists:false,frontmatter:'',contentStart:0};}
 export const parseYaml=JSON.parse;
 export const stringifyYaml=value=>JSON.stringify(value,null,2)+'\\n';

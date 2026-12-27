@@ -26,6 +26,7 @@ export interface ArrangeItem {
 	aiPaused?: boolean;
 	aiHeld?: boolean;
 	assignmentId?: string;
+	assignmentSource?: { item: string; message: string; targetId: string };
 	pausedBy?: string;
 }
 

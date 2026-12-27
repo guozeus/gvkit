@@ -647,3 +647,70 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-director-group { display: flex; gap: 8px; align-items: baseline; padding: 14px 12px 4px; font-weight: 600; }
 .gvkit-director-group span + span { color: var(--text-muted); font-size: var(--font-ui-small); }
 .gvkit-director-group[data-stage="owner"] { color: var(--text-error); }
+
+/* Keep the detail editors mounted while the conversation occupies the list's space. */
+.gvkit-arrange-area.has-talk > :is(.gvkit-arrange-list, .gvkit-arrange-divider),
+.gvkit-arrange-area.has-talk ~ .gvkit-arrange-composer { display: none; }
+.gvkit-arrange-area.has-talk > .gvkit-arrange-detail { flex: 0 1 45%; }
+.gvkit-arrange-mobile .has-talk > .gvkit-arrange-detail { visibility: hidden; }
+@media (orientation: landscape) {
+	.gvkit-arrange-mobile .has-talk.is-talk-tablet > .gvkit-arrange-detail {
+		visibility: visible; position: relative; height: 100% !important; max-height: 100% !important;
+		border-radius: 0; box-shadow: none; transform: none !important;
+	}
+	.has-talk.is-talk-tablet .gvkit-arrange-panel-grip { display: none; }
+}
+.gvkit-talk {
+	display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0;
+	background: var(--background-primary); border-left: 1px solid var(--background-modifier-border);
+	padding: 0 10px max(8px, env(safe-area-inset-bottom)); overflow: hidden; overflow-wrap: anywhere;
+}
+.gvkit-arrange-keyboard-open .gvkit-talk { padding-bottom: var(--gvkit-arrange-keyboard-gap, 7px); }
+.gvkit-talk-bar, .gvkit-talk-foot, .gvkit-talk-tray, .gvkit-talk-options, .gvkit-talk-sessions {
+	display: flex; align-items: center; gap: 6px;
+}
+.gvkit-talk-sessions { flex-wrap: wrap; gap: 1px; }
+.gvkit-talk-bar strong, .gvkit-talk-sessions button, .gvkit-talk-tray button {
+	overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0;
+}
+.gvkit-talk-bar strong { flex: 1; }
+.gvkit-talk button:not(.mod-cta) {
+	box-shadow: none; border: none; background: transparent; color: var(--text-muted); font-size: var(--font-ui-small);
+	padding: 4px 7px; max-width: 100%;
+}
+.gvkit-talk button:is(:hover, :focus-visible):not(.mod-cta) { background: var(--background-modifier-hover); color: var(--text-normal); }
+.gvkit-talk button:active { opacity: .65; }
+.gvkit-talk-bar > button { flex: none; width: 36px; height: 36px; }
+.gvkit-talk .gvkit-talk-sessions button { display: block; text-align: left; height: 26px; }
+.gvkit-talk-log { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; padding: 10px 3px; user-select: text; -webkit-user-select: text; }
+.gvkit-talk-message, .gvkit-talk-pending { width: fit-content; max-width: 100%; padding: 8px; margin: 0 0 12px; border-radius: 14px; }
+.gvkit-talk-message.is-user, .gvkit-talk-pending {
+	margin-left: auto; background: color-mix(in srgb, var(--background-primary) 88%, #3895ef);
+	padding: 10px 12px 4px; max-width: 92%;
+}
+.gvkit-talk-pending, .gvkit-talk-message.is-user .gvkit-talk-text { white-space: pre-wrap; }
+.gvkit-talk-text { overflow: auto; line-height: 1.55; }
+.gvkit-talk-text > :first-child { margin-top: 0; }
+.gvkit-talk-text > :last-child { margin-bottom: 0; }
+.gvkit-talk-text pre { overflow: auto; }
+.gvkit-talk-log img { max-width: min(260px, 100%); max-height: 200px; object-fit: contain; cursor: zoom-in; }
+.gvkit-talk-foot, .gvkit-talk-status { font-size: var(--font-ui-smaller); color: var(--text-muted); flex-wrap: wrap; }
+.gvkit-talk-foot a { color: inherit; }
+.gvkit-talk-foot svg { width: 16px; height: 16px; }
+.gvkit-talk-options { flex-wrap: wrap; }
+.gvkit-talk .gvkit-talk-options button { color: var(--text-accent); background: var(--background-secondary); }
+.gvkit-talk-status:not(:empty) { padding: 4px; }
+.gvkit-talk-tray { overflow-x: auto; }
+.gvkit-talk-tray button { flex: none; }
+.gvkit-talk-tray img { height: 28px; }
+.gvkit-talk-compose { align-items: flex-end; background: var(--background-secondary); padding: 5px; border-radius: 18px; }
+.gvkit-talk-compose textarea {
+	display: block; min-width: 0; flex: 1; font-size: 16px; line-height: 22px; min-height: 36px; max-height: 22vh;
+	resize: none; background: transparent; border: none; box-shadow: none; padding: 7px 2px;
+}
+.gvkit-talk-compose .mod-cta { border-radius: 50%; padding: 6px; }
+.gvkit-talk-dialog { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.gvkit-talk-dialog :is(input, textarea, img) { width: 100%; min-width: 0; font-size: 16px; }
+.gvkit-talk-dialog details, .gvkit-talk-list button { white-space: pre-line; }
+.gvkit-talk-list { max-height: 40vh; overflow: auto; }
+.gvkit-talk-list button { display: block; width: 100%; height: auto; text-align: left; margin-bottom: 6px; overflow-wrap: anywhere; }

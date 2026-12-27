@@ -26,7 +26,7 @@ export class TFolder {}
 export class Plugin {}
 export class WorkspaceLeaf {}
 export const MarkdownRenderer = { render: async () => {} };
-export function sanitizeHTMLToDom(html) { const el=document.createElement('template');el.innerHTML=html;return el.content; }
+export const requestUrl = req => window.talkRequest(req); export function sanitizeHTMLToDom(html) { const el=document.createElement('template');el.innerHTML=html;return el.content; }
 export const setIcon = () => {};
 export const getFrontMatterInfo = () => ({});
 export const parseYaml = JSON.parse;

@@ -93,9 +93,9 @@ const occurrenceIdentity = (item: ArrangeItem): string => item.occurrenceId ?? i
 export function paneNote(item: ArrangeItem) {
 	return item.occurrenceOf ? { owner: item.body, feedback: '' } : delegationNote(item.body);
 }
-function assignment(title: string, body: string, parent: string | null, instance?: string) {
+function assignment(title: string, body: string, parent: string | null, instance?: string, discussion?: ArrangeItem['assignmentSource']) {
 	return { ai_delegated: true, development_completed: false,
-		ai_assignment: { id: createGvid(), title, body: delegationNote(body).owner, parent, repeat_instance: instance ?? null } };
+		ai_assignment: { id: createGvid(), title, body: delegationNote(body).owner, parent, repeat_instance: instance ?? null, ...(discussion && { discussion }) } };
 }
 
 export function noteBase(item: ArrangeItem): NoteBase {
@@ -414,6 +414,7 @@ export class ArrangeStore {
 				specialReminderAt: typeof fields.special_reminder_at === 'string' && Number.isFinite(Date.parse(fields.special_reminder_at)) ? fields.special_reminder_at : null,
 				pinned: fields.pinned === true, developmentCompleted: fields.development_completed === true,
 				aiExcluded: fields.ai_excluded === true || fields.ai_delegated === false && fields.development_completed !== true, aiPaused: fields.ai_paused === true,
+				assignmentSource: (fields.ai_assignment as {discussion?: ArrangeItem['assignmentSource']} | undefined)?.discussion,
 				assignmentId: (fields.ai_assignment as {id?: string} | undefined)?.id,
 				aiDelegated: fields.ai_delegated === true && fields.development_completed !== true && !fields.completed_at
 					&& !fields.repeat_closed && (!fields.ai_assignment || (fields.ai_assignment as {repeat_instance?: string}).repeat_instance === (fields.repeat_instance ?? null)),
@@ -781,6 +782,18 @@ export class ArrangeStore {
 		if (!(file instanceof TFile)) throw Error('事项已移动或删除，请刷新后重试');
 		return file;
 	}
+	/** Read the saved requirement for an explicit discussion handoff, never the editor draft. */
+	async discussionRequirement(item: ArrangeItem) {
+		const { fields, body } = documentParts(await this.app.vault.read(this.file(item.id)));
+		if (fields.gvkit_arrange !== true || fields.gvid !== (item.occurrenceOf ?? item.id)) throw Error();
+		const record = item.occurrenceId
+			? (fields.repeat_history as RepeatCompletion[] | undefined)?.find(r => r.id === item.occurrenceId)
+			: fields;
+		if (!record || typeof record.title !== 'string' || (!item.occurrenceId &&
+			(fields.repeat_closed || (fields.repeat_instance ?? undefined) !== item.repeatInstance))) throw Error();
+		return { title: record.title, ownerNote: delegationNote(item.occurrenceId ? String(record.body ?? '') : body).owner };
+	}
+
 	/** Append the document link to the latest ordinary item's note. */
 	appendDocumentLink(id: string, link: string): Promise<void> {
 		return this.serial('appendDocumentLink', async () => {
@@ -849,11 +862,23 @@ export class ArrangeStore {
 		return written;
 	}
 
-	create(title: string, parent: string | null, date: string | null = null, onParentRestored?: () => void, repeat: RepeatRule | null = null, delegate = false): Promise<string> {
+	private checkDiscussion(item: ArrangeItem | undefined, source: ArrangeItem['assignmentSource'], expected?: ArrangeItem) {
+		if (!item || !expected || (item.occurrenceOf ?? item.id) !== (expected.occurrenceOf ?? expected.id)
+			|| item.occurrenceId !== expected.occurrenceId || item.repeatInstance !== expected.repeatInstance
+			|| item.assignmentId !== expected.assignmentId || item.completedAt !== expected.completedAt
+			|| item.title !== expected.title || item.parent !== expected.parent || item.aiPaused !== expected.aiPaused)
+			throw Error('事项已变化，请重新确认');
+		if (source && (source.item !== item.id || this.items.some(other => other.assignmentSource?.item === source.item
+			&& other.assignmentSource.message === source.message))) throw Error('请核对已有交办');
+	}
+
+	create(title: string, parent: string | null, date: string | null = null, onParentRestored?: () => void, repeat: RepeatRule | null = null, delegate = false,
+		fromTalk?: { expected: ArrangeItem; body: string; discussion?: ArrangeItem['assignmentSource'] }): Promise<string> {
 		return this.serial('create', async () => {
 			if (this.canInitialize) throw Error('请先初始化自御系统');
 			if (!title.trim()) throw Error('请填写事项');
 			const chosenParent = this.items.find(value => value.id === parent);
+			if (fromTalk) this.checkDiscussion(chosenParent, fromTalk.discussion, fromTalk.expected);
 			if (delegate && !canAssignChild(chosenParent)) throw Error('上级交办已变化，输入已保留');
 			if (chosenParent?.occurrenceOf) parent = chosenParent.occurrenceOf;
 			await this.requireFolder(TODO);
@@ -876,7 +901,7 @@ export class ArrangeStore {
 				await this.app.vault.create(path, markdown({ gvid: id, gvkit_arrange: true,
 					title: title.trim(), parent, date, completed_at: null, pinned: false,
 					...(repeat ? { repeat, repeat_instance: instance } : {}),
-					...(delegate ? assignment(title.trim(), '', parent, instance) : { ai_excluded: true }) }, ''));
+					...(delegate ? assignment(title.trim(), fromTalk?.body ?? '', parent, instance, fromTalk?.discussion) : { ai_excluded: true }) }, fromTalk?.body ?? ''));
 				if (!this.configIssue) {
 					this.state.order = moveInOrder(this.state.order, this.items, id);
 					await this.saveState('create', { kind: 'move', ids: [id], pins: this.pins() });
@@ -1241,7 +1266,8 @@ export class ArrangeStore {
 			await this.load();
 		});
 	}
-	setDelegation(id: string, delegated: boolean | null, paused = false, input?: NoteText): Promise<void> {
+	setDelegation(id: string, delegated: boolean | null, paused = false, input?: NoteText,
+		fromTalk?: { expected: ArrangeItem; discussion: NonNullable<ArrangeItem['assignmentSource']> }): Promise<void> {
 		return this.serial('setDelegation', async () => {
 			try {
 				await this.app.vault.process(this.file(id), source => {
@@ -1250,9 +1276,17 @@ export class ArrangeStore {
 					if (delegated) {
 						const item = this.items.find(i => i.id === id);
 						if (!item || fields.completed_at || fields.repeat_closed || item.occurrenceOf) throw Error();
-						const title = input ? plainArrangeTitle(input.title).trim() : item.title;
+						if (fromTalk) {
+							this.checkDiscussion(item, fromTalk.discussion, fromTalk.expected);
+							if (fields.title !== item.title || (fields.parent ?? null) !== item.parent
+								|| (fields.repeat_instance ?? undefined) !== item.repeatInstance
+								|| (fields.ai_assignment as {id?: string} | undefined)?.id !== item.assignmentId
+								|| (fields.ai_delegated === true && fields.development_completed !== true)
+								|| item.aiInherited || item.aiHeld || item.pausedBy) throw Error();
+						}
+						const title = input ? (fromTalk ? input.title : plainArrangeTitle(input.title)).trim() : item.title;
 						if (!title) throw Error();
-						Object.assign(fields, assignment(title, input?.body ?? body, item.parent, item.repeatInstance));
+						Object.assign(fields, assignment(title, input?.body ?? body, item.parent, item.repeatInstance, fromTalk?.discussion));
 						delete fields.ai_excluded;
 					} else if (delegated === false) {
 						fields.ai_delegated = false;

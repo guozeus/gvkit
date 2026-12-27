@@ -1,3 +1,5 @@
+import { ArrangeTalk } from './arrangeTalk';
+import { connectTalk } from './arrangeTalkClient';
 import { syncDirectorSelection } from './syncStatus';
 import { STATUS_PATH, WAKE_PATH, SCHEDULE_PATH, checkLabel, readOverview, readWakeLog, newestWakeLog, recentWakes,
 	pendingRequest, readScheduleRequest, requestSchedule, wakeReason, stages, stageOf, stale,
@@ -125,7 +127,8 @@ interface DetailPaneHost {
 	children: (id: string) => ArrangeItem[];
 	row: (parent: HTMLElement, item: ArrangeItem, source: RowSource) => void;
 	select: (id: string | null) => void;
-	openItemLink: (id: string) => void;
+	openItemLink: (id: string, message?: string, instance?: string) => void;
+	talk: (id: string) => void;
 	action: (pane: DetailPane, key: RowAction, item: ArrangeItem, event: MouseEvent) => void;
 	menu: (pane: DetailPane, item: ArrangeItem, event: MouseEvent) => void;
 	complete: (pane: DetailPane, item: ArrangeItem, rect: DOMRect) => void;
@@ -397,6 +400,7 @@ class DetailPane {
 		const scroll = this.actions.scrollLeft;
 		this.actions.empty();
 		if (!item.occurrenceOf && !item.completedAt) delegationButton(this.actions, item, event => this.host.delegate(this, item, event));
+		iconButton(this.actions, '事项讨论', 'message-circle', () => this.host.talk(item.id)).title = '事项讨论';
 		for (const key of this.host.store.state.detailActions) {
 			if (key === 'parent' && !item.parent || key === 'top' && item.completedAt
 				|| (key === 'pin' || key === 'developmentCompleted' || key === 'specialReminder') && item.completedAt) continue;
@@ -613,7 +617,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 	const syncChrome = () => document.body.classList.toggle(
 		'gvkit-arrange-active', Platform.isMobileApp && plugin.app.workspace.getActiveViewOfType(ArrangeView) !== null,
 	);
-	const open = async (director = false, itemId?: string) => {
+	const open = async (director = false, itemId?: string, message?: string, instance?: string) => {
 		const active = plugin.app.workspace.getMostRecentLeaf();
 		if (director && active?.view instanceof ArrangeView) {
 			await active.view.toggleDirector();
@@ -623,7 +627,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 		await leaf.setViewState({ type: ARRANGE_VIEW, active: true });
 		await plugin.app.workspace.revealLeaf(leaf);
 		if (director && leaf.view instanceof ArrangeView && !leaf.view.isDirectorOpen) await leaf.view.openDirector();
-		if (itemId && leaf.view instanceof ArrangeView) leaf.view.openItemLink(itemId);
+		if (itemId && leaf.view instanceof ArrangeView) leaf.view.openItemLink(itemId, message, instance);
 		if (Platform.isMobileApp) syncChrome();
 	};
 	plugin.addCommand({ id: 'open-arrange', name: '打开自御安排', callback: () => { void open(); } });
@@ -636,7 +640,7 @@ export function registerArrange(plugin: Plugin, openCollab?: (target: CollabTarg
 	plugin.addRibbonIcon('bot', '办公室主任', () => { void open(true); });
 	plugin.addRibbonIcon('list-checks', '自御安排', () => { void open(); });
 	plugin.registerObsidianProtocolHandler('gvkit-arrange', params => {
-		plugin.app.workspace.onLayoutReady(() => { void open(false, params.item); });
+		plugin.app.workspace.onLayoutReady(() => { void open(false, params.item, params.message, params.instance); });
 	});
 	// Only hide Obsidian's mobile navigation when the Arrange view is active.
 	if (Platform.isMobileApp) {
@@ -773,6 +777,7 @@ export class ArrangeView extends ItemView {
 	private detail!: HTMLElement;
 	private detailGrip!: HTMLElement;
 	private detailSplitter!: HTMLElement;
+	private talk?: ArrangeTalk;
 	private currentPane: DetailPane | null = null;
 	private parentPane: DetailPane | null = null;
 	private area!: HTMLElement;
@@ -1094,6 +1099,7 @@ export class ArrangeView extends ItemView {
 		this.registerDomEvent(this.input, 'compositionend', () => { this.composerComposing = false; });
 		this.registerDomEvent(root, 'keydown', event => {
 			if (event.key !== 'Escape') return;
+			if (this.talk) { event.preventDefault(); event.stopPropagation(); this.closeTalk(); return; }
 			if (this.multiDate || this.busy && this.multi.size > 0) return;
 			if (this.choosingParent) this.finishParentChoice();
 			else if(this.multi.size) { this.setMulti([]);event.preventDefault();event.stopPropagation(); }
@@ -1123,9 +1129,10 @@ export class ArrangeView extends ItemView {
 			else this.paintLists();
 		}, 60_000));
 		this.registerDomEvent(ownerWindow, 'focus', () => {
+			if (!root.ownerDocument.hidden) void this.talk?.refresh();
 			if (this.isDirectorOpen && !root.ownerDocument.hidden) void this.refreshDirector();
 		});
-		this.registerDomEvent(root.ownerDocument, 'visibilitychange', () => { if (root.ownerDocument.hidden) void this.saveAllPanes(); else void this.reload('visibility'); });
+		this.registerDomEvent(root.ownerDocument, 'visibilitychange', () => { if (root.ownerDocument.hidden) void this.saveAllPanes(); else { void this.talk?.refresh(); void this.reload('visibility'); } });
 		// iOS can keep visualViewport unchanged while Obsidian first adds a CSS
 		// keyboard inset, then shrinks the host. Reserve only the remaining overlap.
 		let restingHeight = ownerWindow.innerHeight;
@@ -1238,6 +1245,7 @@ export class ArrangeView extends ItemView {
 		}));
 	}
 	async onClose(): Promise<void> {
+		this.closeTalk();
 		this.store.trace?.record('view.close');
 		if (this.preservingForUpdate) {
 			void this.persistDraft();
@@ -2572,10 +2580,30 @@ export class ArrangeView extends ItemView {
 		picker.open();
 	}
 
-	openItemLink(id: string): void {
-		const target = this.store.items.find(item => item.id === id || item.occurrenceId === id);
+	private closeTalk() {
+		this.talk?.destroy();
+		this.talk = undefined;
+	}
+	private openTalk(id: string, focus?: string) {
+		this.closeTalk();
+		const pane = this.paneForItem(id);
+		if (!pane || this.closed || !this.store.items.some(item => item.id === id)) return;
+		this.talk = new ArrangeTalk(this.area, this.app, this.store, id, () => this.closeTalk(), async action => {
+			if (this.busy) { new Notice('正在保存，请稍候'); return false; }
+			if (!(await pane.saveForDelegation(true)) || this.paneForItem(id) !== pane) {
+				new Notice('请先核对事项编辑内容'); return false;
+			}
+			return this.run(action);
+		}, focus);
+	}
+	openItemLink(id: string, message?: string, instance?: string): void {
+		const target = this.store.items.find(item => message
+			? (item.occurrenceOf ?? item.id) === id && (item.occurrenceId ?? item.repeatInstance) === instance
+			: item.id === id || item.occurrenceId === id);
 		if (!target) { new Notice('未找到该事项，请检查链接或同步后重试'); return; }
-		void this.select(target.id, true);
+		void this.select(target.id, true).then(() => {
+			if (message && this.selected === target.id) this.openTalk(target.id, message);
+		});
 	}
 	private bindDetailHistory(header: HTMLElement): void {
 		const nav = header.querySelector('.view-header-nav-buttons');
@@ -2666,7 +2694,8 @@ export class ArrangeView extends ItemView {
 			children: id => this.directChildren(id),
 			row: (parent, item, source) => this.row(parent, item, source),
 			select: id => { void this.select(id); },
-			openItemLink: id => this.openItemLink(id),
+			openItemLink: (id, message, instance) => this.openItemLink(id, message, instance),
+			talk: id => this.openTalk(id),
 			delegate: (pane, item, event) => this.delegate(item, event, pane),
 			action: (pane, key, item, event) => this.action(key, item, event, 'main', pane),
 			menu: (pane, item, event) => this.itemMenu(item, event, pane),
@@ -2740,6 +2769,8 @@ export class ArrangeView extends ItemView {
 		}
 		this.detail.toggleClass('has-parent-pane', Boolean(this.parentPane));
 		this.detail.hidden = Boolean(this.choosingParent) || !this.currentPane;
+		if (this.talk && (this.detail.hidden || !this.paneForItem(this.talk.itemId))) this.closeTalk();
+		else this.talk?.update();
 		this.detail.toggleClass('is-full', this.full);
 		this.applyDetailPaneRatio();
 		if (!this.detail.hidden) for (const pane of opened) pane.revealLatestChild();
@@ -2878,7 +2909,7 @@ export class ArrangeView extends ItemView {
 		this.parentBar.querySelector('span')!.textContent = targets ? `为${targets.length}项选择上级` : id === null ? '请选择今天特产基础产出事项' : '选择上一级事项';
 		this.parentBar.querySelector('button')!.hidden = id === null;
 		this.parentBar.toggleClass('gvkit-arrange-goal-picker', id === null);
-		this.detail.hidden = true; this.updateComposer(); this.paintLists(); this.list.scrollTop = 0;
+		this.closeTalk(); this.detail.hidden = true; this.updateComposer(); this.paintLists(); this.list.scrollTop = 0;
 	}
 	private async chooseParent(parent: string | null): Promise<void> {
 		const choice = this.choosingParent;
@@ -3077,6 +3108,8 @@ export class ArrangeView extends ItemView {
 		let rowActions = [...this.store.state.rowActions];
 		const configure = (changes: Parameters<ArrangeStore['configure']>[0]) => this.configureView(changes);
 		this.headerSettings(modal.contentEl);
+		new Setting(modal.contentEl).setName('事项讨论').addButton(b => b.setButtonText('设置本机密钥')
+			.onClick(() => connectTalk(this.app, () => void this.talk?.refresh())));
 		renderArrangeTipsSettings(modal.contentEl, this.store, () => this.tips.update(this.store.state));
 		const names: Record<keyof typeof ARRANGE_NUMBER_SETTINGS | keyof typeof ARRANGE_FREE_SIZES, string> = {
 			listFontSize: '列表标题字号', rowHeight: '事项行高', gripHeight: '顶部抓取触摸带高度',
