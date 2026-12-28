@@ -34,12 +34,13 @@ test('Arrange color editing keeps plain title semantics across list, search and 
 test('Arrange detail reconciles synced notes and protects conflicting drafts', () => exerciseView(true));
 
 for (const mobile of [false, true]) {
+	test(`Arrange note search navigation (${mobile ? 'mobile' : 'desktop'})`, () => exerciseView(false, mobile, true));
 	test(`Arrange note focus keeps the bottom of detail and list stable (${mobile ? 'mobile' : 'desktop'})`, () => exerciseView(false, mobile));
 }
 
 test('desktop split leaves keep one toolbar when either note takes focus', () => exerciseView(false, 'split'));
 
-async function exerciseView(sync: boolean, focusMobile?: boolean | 'split') {
+async function exerciseView(sync: boolean, focusMobile?: boolean | 'split', noteSearch = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-item-color-view-'));
 	const window = new Window();
 	const keys = ['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'];
@@ -202,6 +203,50 @@ async function exerciseView(sync: boolean, focusMobile?: boolean | 'split') {
 		host.innerHTML = '<div class="view-header"><div class="view-header-title-container"><div class="view-header-title">Arrange</div></div></div>';
 		const root = window.document.createElement('main'); host.append(root);
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
+
+		if (noteSearch) {
+			const source = '开头 **Alpha** 和 alpha\n\n---\n\n【AI 回复】ALPHA';
+			await store.edit(id, coloredTitle, source, null);
+			view.toggleSearch();
+			const search = (value: string) => { view.searchInput.value = value; view.searchInput.oninput(); };
+			search(' aLpHa ');
+			const result = view.list.querySelector('[data-id="' + id + '"] .gvkit-arrange-title');
+			assert.ok(result, 'a body-only match opens from the list');
+			result.click();
+			await new Promise(resolve => setTimeout(resolve, 0));
+			const pane = view.currentPane, editor = pane.body.editor;
+			const nav = pane.root.querySelector('.gvkit-arrange-note-nav');
+			const current = () => pane.root.querySelector('.is-current-hit')?.textContent;
+			const step = (icon: string) => nav.querySelector('[data-icon="' + icon + '"]').click();
+			assert.equal(nav.textContent, '1/3');
+			assert.equal(current(), 'Alpha');
+			assert.equal(editor.hasFocus, false);
+			editor.dispatch({ selection: { anchor: 1, head: 2 } });
+			step('chevron-up');
+			assert.equal(nav.textContent, '3/3');
+			assert.equal(current(), 'ALPHA');
+			step('chevron-down');
+			step('chevron-down');
+			assert.equal(nav.textContent, '2/3');
+			assert.equal(current(), 'alpha');
+			assert.deepEqual([editor.state.selection.main.anchor, editor.state.selection.main.head], [1, 2]);
+			assert.equal(pane.dirty(), false);
+			editor.dispatch({ changes: { from: 0, insert: 'Alpha ' } });
+			await Promise.resolve();
+			assert.equal(nav.textContent, '2/4');
+			assert.equal(await pane.save(), true);
+			assert.equal(store.items.find((item: any) => item.id === id).body, 'Alpha ' + source);
+			search('开头');
+			assert.equal(nav.hidden, true);
+			assert.equal(current(), '开头');
+			search('标色');
+			assert.equal(pane.root.querySelector('.gvkit-arrange-note-hit'), null);
+			search('alpha');
+			view.toggleSearch();
+			assert.equal(pane.root.querySelector('.gvkit-arrange-note-hit'), null);
+			assert.equal(nav.hidden, true);
+			return;
+		}
 
 		if (focusMobile !== undefined) {
 			const source = '正文行\n'.repeat(80) + '末行';

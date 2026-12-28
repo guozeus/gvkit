@@ -1022,7 +1022,7 @@ export class ArrangeView extends ItemView {
 		this.parentError.hidden = true;
 		this.searchBar = root.createDiv('gvkit-arrange-search');
 		this.searchBar.hidden = true;
-		this.searchInput = this.searchBar.createEl('input', { type: 'search', attr: { placeholder: '搜索事项标题', 'aria-label': '搜索事项标题' } });
+		this.searchInput = this.searchBar.createEl('input', { type: 'search', attr: { placeholder: '搜索标题或附注', 'aria-label': '搜索标题或附注' } });
 		this.searchInput.oninput = () => { if(this.busy&&this.multi.size)return; this.clearMultiForScope(); this.paintLists(); this.list.scrollTop = 0; };
 		this.showAllDatesButton = iconButton(this.searchBar, '显示所有事项日期', 'calendar-days', () => {
 			this.showAllItemDates = !this.showAllItemDates; this.syncSearch(); this.paintLists();
@@ -1916,7 +1916,8 @@ export class ArrangeView extends ItemView {
 				if (this.searchDate) items = items.filter(item => matchesDateRange(item, dateRange(this.searchDate!.day, this.searchDate!.grain), this.store.state.timezone));
 			}
 			const query = this.searchInput.value.trim().toLowerCase();
-			items = items.filter(item => item.title.toLowerCase().includes(query));
+			items = items.filter(item => item.title.toLowerCase().includes(query)
+				|| !this.choosingParent && item.body.toLowerCase().includes(query));
 		}
 		if (!this.choosingParent) {
 			if (this.delegatedOnly) items = items.filter(item => item.aiDelegated || item.aiInherited
