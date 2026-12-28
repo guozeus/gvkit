@@ -1,5 +1,6 @@
 import { ArrangeV2Store } from './arrangeV2Store';
 import { ArrangeHistory, repairOriginal } from './arrangeRecovery';
+import { SHEET_COLOR_FILE, sheetColor, type SheetColor } from './sheetColor';
 import { clone, validSetting, V2_ACTIVATION, V2_ROOT, type OrderIntent } from './arrangeV2';
 import { nextRepeatDate, repeatRule, sameRepeatCadence, validDate, type RepeatRule, type RepeatCompletion } from './arrangeRepeat';
 import { rewardRecord, rewardValue, type RewardRecord } from './arrangeRewards';
@@ -750,6 +751,26 @@ export class ArrangeStore {
 		if (!(file instanceof TFile)) throw Error('事项已移动或删除，请刷新后重试');
 		return file;
 	}
+	async getSheetColor(): Promise<SheetColor> {
+		await this.whenIdle();
+		const file = this.app.vault.getAbstractFileByPath(V2_ROOT + '/' + SHEET_COLOR_FILE);
+		return sheetColor(file instanceof TFile ? await this.app.vault.read(file) : undefined);
+	}
+	setSheetColor(value: SheetColor): Promise<void> {
+		return this.serial('setSheetColor', async () => {
+			await this.requireFolder(V2_ROOT);
+			const path = V2_ROOT + '/' + SHEET_COLOR_FILE;
+			const file = this.app.vault.getAbstractFileByPath(path);
+			const raw = value + '\n';
+			if (file instanceof TFile) {
+				await this.app.vault.process(file, current => {
+					if (!/^(gold|purple)$/.test(current.trim())) throw Error('钉钉底色配置已变化，请核对后重试');
+					return raw;
+				});
+			} else await this.app.vault.create(path, raw);
+		});
+	}
+
 	async getSheetPublication(id: string): Promise<{ url: string; noteIndent: number }> {
 		const { settings: value } = sheetDocument(await this.app.vault.read(this.sheetFile(id)), id);
 		const indent = value.note_indent;

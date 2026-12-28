@@ -10,6 +10,7 @@ import { ArrangeDatePicker, appendBatchFailures, type DatePickerUpdate } from '.
 import { ArrangeRewardsView } from './arrangeRewardsView';
 import { REWARD_VALUES, rewardValue } from './arrangeRewards';
 import { ItemView, MarkdownRenderer, Menu, Modal, Notice, Platform, Plugin, Scope, setIcon, Setting, TFile, WorkspaceLeaf, type App, type Component, type Events, type SliderComponent } from 'obsidian';
+import { SHEET_COLORS, type SheetColor } from './sheetColor';
 import type { SheetTarget } from './dingtalkSheet';
 import type { ItemDocumentTarget } from './itemDocument';
 import { isItemDocumentEligible } from './itemDocumentCore';
@@ -3097,6 +3098,31 @@ export class ArrangeView extends ItemView {
 			}));
 		}
 	}
+	private sheetColorSetting(container: HTMLElement): void {
+		const setting = new Setting(container).setName('钉钉表格 · ###### 底色')
+			.setDesc('标题或附注行首 6 个 #。5 个 # 仍为淡紫色。更改后自动同步到已发布表格。');
+		const choices = [['gold', '金色'], ['purple', '深紫色']] as const;
+		const buttons = choices.map(([color, label]) => {
+			const button = setting.controlEl.createEl('button', { text: label, attr: { type: 'button', 'aria-label': label } });
+			button.disabled = true;
+			button.style.background = SHEET_COLORS[color];
+			button.style.color = '#211D2B';
+			button.addEventListener('click', () => {
+				if (button.getAttribute('aria-pressed') === 'true') return;
+				select(color);
+				void this.store.setSheetColor(color).catch(error => { this.error(error); reload(); });
+			});
+			return button;
+		});
+		const select = (value: SheetColor) => buttons.forEach((button, index) => {
+			const [color, label] = choices[index]!;
+			button.disabled = false;
+			button.setAttribute('aria-pressed', String(color === value));
+			button.textContent = (color === value ? '✓ ' : '') + label;
+		});
+		const reload = () => { void this.store.getSheetColor().then(select).catch(error => this.error(error)); };
+		reload();
+	}
 	private settings(): void {
 		const modal = new Modal(this.app);
 		modal.contentEl.classList.add('gvkit-arrange-settings');
@@ -3186,6 +3212,7 @@ export class ArrangeView extends ItemView {
 						.onChange(value => { breatheDraft[key] = value; configure({ ...breatheDraft }); }));
 			}
 		}
+		this.sheetColorSetting(modal.contentEl);
 		new Setting(modal.contentEl).setName('钉住竖条颜色')
 			.addDropdown(dropdown => dropdown.addOptions({ gold: '金色（默认）', purple: '紫色', blue: '蓝色' })
 				.setValue(this.store.state.pinColor).onChange(value => configure({ pinColor: value as ArrangeState['pinColor'] })));

@@ -31,7 +31,8 @@ export class Menu {
  addItem(fn){const entry={setTitle(v){this.title=v;return this},setIcon(){return this},setDisabled(){return this},onClick(fn){this.click=fn;return this}};fn(entry);this.entries.push(entry);return this;}
  showAtMouseEvent(event){(window.menus??=[]).push({entries:this.entries,x:event.clientX,y:event.clientY,type:event.constructor.name});}
 } export class Setting {
- constructor(el){this.el=el;}
+ constructor(el){this.el=el;this.controlEl=el;}
+ setDesc(desc){this.desc=desc;return this;}
  setName(name){this.name=name;return this;}
  addToggle(fn){const t={setValue(value){this.value=value;return this},onChange(change){this.change=change;return this}};fn(t);(this.el.toggles??={})[this.name]=t;return this;}
  addButton(fn){const el=this.el.createEl('button'); const b={setButtonText(t){el.textContent=t;return this},setCta(){return this},onClick(f){el.onclick=f;return this}};fn(b);return this;}
@@ -487,6 +488,18 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			}
 			const controls: any = root.createDiv();
 			view.headerSettings(controls);
+			const colors: any = root.createDiv();
+			view.sheetColorSetting(colors);
+			const [gold, purple] = colors.querySelectorAll('button');
+			await new Promise(resolve => setTimeout(resolve, 0));
+			assert.equal(gold.getAttribute('aria-pressed'), 'true');
+			assert.equal(purple.getAttribute('aria-pressed'), 'false');
+			purple.click();
+			assert.equal(purple.getAttribute('aria-pressed'), 'true');
+			assert.equal(await store.getSheetColor(), 'purple');
+			gold.click();
+			assert.equal(await store.getSheetColor(), 'gold');
+			assert.equal(purple.getAttribute('aria-pressed'), 'false');
 			const icons = [view.hierarchyButton, view.searchButton, view.settingsButton];
 			const visible = () => icons.map(button => !button.hidden);
 			assert.deepEqual(visible(), [false, true, false]);

@@ -247,3 +247,23 @@ test('publishing settings preserves unrelated frontmatter and note text', async 
         assert.equal(f.writes.length, writes);
     }
 });
+
+test('six-hash color syncs across devices without changing item text or the order log', async t => {
+    const m = await bundle();
+    t.after(() => m.close());
+    const f = fixture(m);
+    f.item('one', { title: '###### 事项' });
+    const a = f.store(), b = f.store();
+    await a.refreshDocument();
+    assert.equal(await a.getSheetColor(), 'gold');
+    const before = new Map(f.data);
+    await a.setSheetColor('purple');
+    assert.equal(await b.getSheetColor(), 'purple');
+    await Promise.all([a.setSheetColor('gold'), a.setSheetColor('purple'), a.setSheetColor('gold')]);
+    assert.equal(await b.getSheetColor(), 'gold');
+    await b.refreshDocument();
+    assert.equal(b.items[0].title, '###### 事项');
+    assert.equal(b.configIssue, null);
+    for (const [path, raw] of before) assert.equal(f.data.get(path), raw);
+    assert.deepEqual([...f.data.keys()].filter(k => !before.has(k)), [m.V2_ROOT + '/dingtalk-six-hash.md']);
+});
