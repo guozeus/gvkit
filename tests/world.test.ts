@@ -7,9 +7,9 @@ const now = Date.now();
 function item(i: number) {
 	const lead = { title:'条目'+i, summary:'<img src=x>', detail:'', source:'来源', status:'报道', kind:'类别'+i,
 		url:'javascript:alert(1)', at:now-i, score:10-i, interest:i!==5 };
-	return { lead, history:[lead], id:String(i).padStart(18,'a'), rev:String(i).padStart(18,'b'), change:'', at:lead.at };
+	return { selected:true, surprise:i===5, lead, history:[lead], id:String(i).padStart(18,'a'), rev:String(i).padStart(18,'b'), change:'', at:lead.at };
 }
-const feed = { checked:now, updated:now, errors:[], events:[1,2,3,4,5,6].map(item) };
+const feed = { edition:2, checked:now, updated:now, errors:[], events:[1,2,3,4,5,6].map(item) };
 const raw = '<!-- gvkit-world-v1 -->\n'+JSON.stringify(feed);
 const prefs = { words:'', following:[], less:[], seen:[] };
 
@@ -59,4 +59,18 @@ for (const width of [320, 768, 1280]) test('reading panel at '+width+' preserves
 		assert.match(host.textContent!,/保留上次速览/);
 		assert.ok(host.querySelector('details'));
 	} finally { await w.happyDOM.close(); }
+});
+
+test('world accepts only selected editions and direct article links', () => {
+	assert.throws(()=>parseDigest(raw.replace('"edition":2','"edition":1')), /等待精选/);
+	assert.throws(()=>parseDigest(raw.replace('"selected":true','"selected":false')));
+	const d=parseDigest(raw);
+	d.events[4]!.surprise=false;
+	assert.equal(rank(d,{...prefs,words:'其他'},now).discovery,undefined);
+	assert.equal(link('https://t.me/tnews365/1'),'https://t.me/s/tnews365/1');
+	for (const url of ['https://openai.com/index/sample/','https://huggingface.co/blog/sample/article','https://www.solidot.org/story?sid=1']) {
+		assert.equal(link(url),url);
+		assert.equal(link(url+'?next=bad'),'');
+	}
+	for (const url of ['https://openai.com@evil.invalid/index/a/','https://openai.com/index/../','https://openai.com/index/%2e%2e/','https://t.me/share/url']) assert.equal(link(url),'');
 });

@@ -7,10 +7,10 @@ const day = 86400000;
 
 type Report = {
 	title: string; summary: string; detail: string; source: string; url: string;
-	status: string; kind: string; observed?: number; at: number; score: number; interest: boolean;
+	dateOnly?: boolean; status: string; kind: string; observed?: number; at: number; score: number; interest: boolean;
 };
-type Story = { id: string; rev: string; change: string; at: number; lead: Report; history: Report[] };
-type Digest = { updated: number; checked: number; errors: string[]; events: Story[] };
+type Story = { selected: true; surprise: boolean; id: string; rev: string; change: string; at: number; lead: Report; history: Report[] };
+type Digest = { edition: 2; updated: number; checked: number; errors: string[]; events: Story[] };
 type Reading = { words: string; following: string[]; less: string[]; seen: string[] };
 
 function strings(value: unknown): value is string[] {
@@ -26,8 +26,9 @@ export function parseDigest(raw: string): Digest {
 	raw = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 	if (!raw.startsWith(marker)) throw Error('格式不符');
 	const d: Digest = JSON.parse(raw.slice(marker.length));
+	if (d.edition !== 2) throw Error('等待精选同步');
 	if (!Number.isFinite(d.updated) || !Number.isFinite(d.checked) || !strings(d.errors)
-		|| !Array.isArray(d.events) || !d.events.every(e => e && strings([e.id,e.rev,e.change])
+		|| !Array.isArray(d.events) || !d.events.every(e => e && e.selected === true && typeof e.surprise === 'boolean' && strings([e.id,e.rev,e.change])
 			&& /^[a-f0-9]{18}$/.test(e.id) && /^[a-f0-9]{18}$/.test(e.rev) && Number.isFinite(e.at)
 			&& report(e.lead) && Array.isArray(e.history) && e.history.length && e.history.every(report))) {
 		throw Error('缓存不完整');
@@ -36,7 +37,23 @@ export function parseDigest(raw: string): Digest {
 }
 
 export function link(url: string) {
-	return /^https:\/\/(?:www\.chinanews\.com\.cn\/[a-z0-9]+\/\d{4}\/\d\d-\d\d\/\d+\.shtml|www\.zaobao\.com\.sg\/news\/china\/story\d+-\d+|chinadigitaltimes\.net\/chinese\/\d+\.html|t\.me\/tnews365\/\d+)$/.test(url) ? url.replace('https://t.me/', 'https://t.me/s/') : '';
+	if (url.length > 500 || /[\s\\]|\.\./.test(url)) return '';
+	if (/^https:\/\/t\.me\/tnews365\/\d+$/.test(url)) return url.replace('https://t.me/', 'https://t.me/s/');
+	const paths = [
+		/^www\.zaobao\.com\.sg\/news\/china\/story\d+-\d+$/,
+		/^chinadigitaltimes\.net\/chinese\/\d+\.html$/,
+		/^freewechat\.com\/a\/[\w=-]+\/\d+\/\d+$/,
+		/^huggingface\.co\/blog\/(?:[\w.-]+\/)?[\w.-]+\/?$/,
+		/^techcrunch\.com\/\d{4}\/\d\d\/\d\d\/[\w-]+\/$/,
+		/^simonwillison\.net\/\d{4}\/[A-Za-z]+\/\d{1,2}\/[\w.-]+\/$/,
+		/^www\.v2ex\.com\/t\/\d+$/,
+		/^victimsofcommunism\.org\/[a-z0-9-]+\/$/,
+		/^www\.404media\.co\/[\w-]+\/$/,
+		/^arstechnica\.com\/[\w-]+\/\d{4}\/\d\d\/[\w-]+\/$/,
+		/^openai\.com\/index\/[\w-]+\/$/,
+		/^www\.solidot\.org\/story\?sid=\d+$/,
+	];
+	return url.startsWith('https://') && paths.some(path => path.test(url.slice(8))) ? url : '';
 }
 
 export function rank(d: Digest, p: Reading, now: number) {
@@ -50,7 +67,7 @@ export function rank(d: Digest, p: Reading, now: number) {
 		const fresh = !p.seen.includes(e.rev) && age <= 3;
 		const score = r.score - age * 1.6 + (match ? 6 : r.interest ? 1 : 0)
 			+ (follow ? 10 : less ? -10 : 0) + (e.change === '更正' ? 20 : e.change ? 3 : 0);
-		return { e, fresh, score, outside: !less && !follow && !(terms.length ? match : r.interest) && r.score >= 4 };
+		return { e, fresh, score, outside: e.surprise && !less && !follow && !match && r.score >= 4 };
 	}).sort((a,b) => Number(b.fresh)-Number(a.fresh) || b.score-a.score || b.e.at-a.e.at);
 	const discovery = list.find(x => x.fresh && x.outside);
 	if (discovery && list.indexOf(discovery) > 3) {
@@ -62,6 +79,10 @@ export function rank(d: Digest, p: Reading, now: number) {
 
 function date(at: number) {
 	return new Date(at).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' });
+}
+
+function reportDate(r: Report) {
+	return r.dateOnly ? new Date(r.at).toLocaleDateString('zh-CN',{ timeZone:'Asia/Shanghai', month:'numeric', day:'numeric' }) : date(r.at);
 }
 
 function add<K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, text = '') {
@@ -133,15 +154,15 @@ export class WorldPanel {
 			const latest = parseDigest(raw);
 			if (data && latest.checked < data.checked) error = '同步尚未追上，保留较新缓存';
 			else data = this.cache = latest;
-		} catch {
+		} catch (err) {
 			if (token !== this.generation) return;
-			error = data ? '读取出错，保留上次速览' : '暂时读不到速览，请检查同步';
+			error = data ? '读取出错，保留上次速览' : err instanceof Error && err.message === '等待精选同步' ? err.message : '暂时读不到速览，请检查同步';
 		}
 		if (win?.navigator.onLine === false) add(message,'small','离线 · 仅显示本机内容');
 		if (data) {
-			state.textContent = data.updated ? date(data.updated) + ' 更新' : '等待采集';
-			if (Date.now()-data.checked > 75*60000) add(message,'small','更新延迟，检查同步或稍后重试');
-			if (data.errors.length) add(message,'small','采集出错 · '+data.errors.join('、'));
+			state.textContent = data.updated ? date(data.updated) + ' 精选' : '等待精选';
+			if (Date.now()-data.checked > 75*60000 || Date.now()-data.updated > 30*3600000) add(message,'small','更新延迟，检查同步或稍后重试');
+			if (data.errors.length) add(message,'small','部分更新受限 · '+data.errors.join('、'));
 		} else state.textContent = '';
 		if (error) add(message,'small',error);
 		if (message.childElementCount) action(message,'重读缓存',() => void this.open());
@@ -206,7 +227,7 @@ export class WorldPanel {
 					const head = add(card,'summary');
 					add(head,'strong',(e.change ? e.change+' · ' : '')+r.title);
 					add(head,'span',r.summary);
-					add(head,'small',(mode==='速览' && item===discovery ? '意外发现 · ' : '')+date(r.at)+' · '+r.source);
+					add(head,'small',(mode==='速览' && item===discovery ? '意外发现 · ' : '')+reportDate(r)+' · '+r.source);
 					visible.set(head,e);
 					this.observer?.observe(head);
 					card.ontoggle = () => { if (card.open) mark(e); };
@@ -228,7 +249,7 @@ export class WorldPanel {
 							const path = '看世界-'+e.rev+'.md';
 							if (!link(r.url)) throw Error();
 							const safe = (s:string) => s.replace(/[\r\n]/g,' ').replace(/[\\<>\[\]!#*_|~{}]/g,'\\$&').replace(/\x60/g,'ˋ');
-							const note = '# '+safe(r.title)+'\n\n'+safe(r.summary)+'\n\n'+date(r.at)+' · '+safe(r.source)+'\n\n'+link(r.url)+'\n';
+							const note = '# '+safe(r.title)+'\n\n'+safe(r.summary)+'\n\n'+reportDate(r)+' · '+safe(r.source)+'\n\n'+link(r.url)+'\n';
 							const vault=this.app.vault;
 							if (!vault.getAbstractFileByPath(path)) await vault.create(path,note);
 							else if (!(await vault.adapter.read(path)).includes(link(r.url))) throw Error();
@@ -237,16 +258,16 @@ export class WorldPanel {
 					});
 					for (const h of e.history) {
 						const line = add(card,'article');
-						add(line,'small',date(h.at)+' · '+h.source+' · '+h.status);
+						add(line,'small',reportDate(h)+' · '+h.source+' · '+h.status);
 						if (h.observed && Number.isFinite(h.observed)) add(line,'small',' · '+date(h.observed)+' 发现改稿');
 						if (link(h.url)) {
-							const a=add(line,'a',h.status==='报道' ? '原文 ↗' : '存档 ↗');
-							a.href=h.url; a.target='_blank'; a.rel='noopener noreferrer';
+							const a=add(line,'a',/^(CDT|自由微信)/.test(h.source) ? '存档 ↗' : '原文 ↗');
+							a.href=link(h.url); a.target='_blank'; a.rel='noopener noreferrer';
 						}
 						if (h.title!==r.title) add(line,'strong',h.title);
 						if (h.summary!==r.summary) add(line,'p',h.summary);
 						if (h.detail) add(line,'p',h.detail);
-						if (h.status!=='报道' && h===e.history[0]) add(line,'small','据订阅正文 · 存档页可能要求验证');
+						if (h.source.startsWith('CDT') && h===e.history[0]) add(line,'small','据订阅正文 · 存档页可能要求验证');
 					}
 				}
 				index+=8;
