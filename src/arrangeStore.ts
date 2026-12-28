@@ -803,6 +803,18 @@ export class ArrangeStore {
 		if (!(file instanceof TFile)) throw Error('事项已移动或删除，请刷新后重试');
 		return file;
 	}
+	/** Resolve the same visible occurrence as the item view without opening or loading other items. */
+	discussionSource(file: TFile, fields: Record<string, unknown>, body: string) {
+		if (![TODO, DONE, HISTORY].some(folder => file.path.startsWith(folder + '/')) || fields.gvkit_arrange !== true) return;
+		this.validateItem(fields);
+		const id = String(fields.gvid);
+		if (this.isolatedItems.has(file.path) || this.items.some(m => m.id === id && m.path !== file.path)) throw Error();
+		const history = (fields.repeat_history ?? []) as RepeatCompletion[];
+		const last = fields.repeat_closed ? [...history].reverse().find(record => !record.archived) ?? history[history.length - 1] : undefined;
+		if (fields.repeat_closed && !last) throw Error();
+		const instance = last?.id ?? (typeof fields.repeat_instance === 'string' ? fields.repeat_instance : undefined);
+		return { identity: { item: id, instance }, title: last?.title ?? String(fields.title ?? ''), itemNote: last?.body ?? body };
+	}
 	/** Read only the saved item or occurrence, never the live editor draft. */
 	async discussionMaterial(item: ArrangeItem, mode: 'chat' | 'assign') {
 		const { fields, body } = documentParts(await this.app.vault.read(this.file(item.id)));

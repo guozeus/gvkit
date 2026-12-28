@@ -1,3 +1,4 @@
+import { defaultMembers } from './arrangeMembers';
 import { App, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TextComponent, requestUrl } from 'obsidian';
 import { requiresLargeBackfillConfirmation } from './fileIdCore';
 import { FileIdManager } from './fileIds';
@@ -96,6 +97,8 @@ export class GvkitSettingTab extends PluginSettingTab {
 		this.dispose();
 		containerEl.empty();
 		this.renderVersion();
+		new Setting(containerEl).setName('讨论').addButton(button =>
+			button.setButtonText('新群默认讨论者').onClick(() => defaultMembers(this.app)));
 		containerEl.createEl('h2', { text: '文件 ID' });
 		containerEl.createEl('p', {
 			text: '新建 Markdown 文件自动获得永久唯一的 gvid，采用 UUID v7。实际模板源目录 settings/模板/ 与 settings/gvkit/ 控制文件不参与赋 ID。',

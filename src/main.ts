@@ -27,6 +27,7 @@ import { decorateItemDocumentSection } from './itemDocumentCore';
 import { validCollabPath } from './collabBoardCore';
 import { registerAutoUpdate, runningVersion } from './autoUpdate';
 import { registerArrange } from './arrangeView';
+import { registerFileTalk } from './fileTalk';
 import { registerSyncStatus } from './syncStatus';
 import { registerJournalReview } from './journalReview';
 import type { ArrangeStore } from './arrangeStore';
@@ -211,6 +212,7 @@ export default class GvkitPlugin extends Plugin {
 			save: draft => settings.setArrangeDraft(draft),
 		});
 		registerSyncStatus(this, arrange.toggleDirector);
+		registerFileTalk(this, arrange.store);
 		registerJournalReview(this);
 		sheets = new DingTalkSheets(this, arrange.store);
 		itemDocuments = new ItemDocuments(this, arrange.store);

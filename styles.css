@@ -781,3 +781,30 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-arrange-note-nav:not([hidden]) { display: flex; flex: none; align-items: center; margin-inline: 4px 8px; font-size: var(--font-ui-small); font-variant-numeric: tabular-nums; }
 .gvkit-arrange .gvkit-arrange-note-hit { border-radius: 2px; background: #ffdc754d; }
 .gvkit-arrange .gvkit-arrange-note-hit.is-current-hit { background: #ffbd38; color: #231800; outline: 1px solid #ac6500; }
+
+.gvkit-talk-compose { position: relative; }
+.gvkit-mention-list {
+	position: absolute; z-index: 3; bottom: 100%; left: 0; right: 0;
+	background: var(--background-primary); border: 1px solid var(--background-modifier-border);
+	border-radius: 12px; padding: 4px; max-height: min(28vh, 240px); overflow-y: auto;
+	box-shadow: var(--shadow-s); overscroll-behavior: contain;
+}
+.gvkit-talk .gvkit-mention-list button {
+	display: block; width: 100%; text-align: left; min-height: 40px; touch-action: manipulation;
+}
+.gvkit-talk .gvkit-mention-list button[aria-selected=true] {
+	background: var(--background-modifier-hover); color: var(--text-accent);
+}
+.gvkit-talk .gvkit-talk-tray button.gvkit-address { color: var(--text-accent); }
+
+.gvkit-file-talk {
+	position: absolute; z-index: 12; right: 0; width: 100%; display: flex; min-height: 0;
+	background: var(--background-primary);
+}
+.gvkit-file-side > .gvkit-file-talk { width: min(48%, 500px); }
+.gvkit-file-side > .view-content { width: max(52%, calc(100% - 500px)); }
+button.gvkit-file-bubble {
+	position: absolute; bottom: max(14px, env(safe-area-inset-bottom)); right: 14px;
+	z-index: 11; width: 42px; height: 42px; border-radius: 50%; touch-action: manipulation;
+}
+button.gvkit-file-bubble[hidden] { display: none; }

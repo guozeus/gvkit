@@ -7,7 +7,7 @@ import { Window } from 'happy-dom';
 const bundle = await build({ stdin: { contents: "export * from './src/quickSettings'; export { IndexNavigationStore } from './src/indexNavigationStore'; export { PublishSettings } from './src/publishSettings'; export { TFile, TFolder, Notice } from 'obsidian';", resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', write: false,
 	plugins: [{ name: 'obsidian-adapter', setup(b) {
 		b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'test' }));
-		b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: 'export class Modal {} export class Notice {static messages=[];constructor(text){Notice.messages.push(text)}} export class TFile {} export class TFolder {} export const getFrontMatterInfo=()=>({}); export const parseYaml=JSON.parse; export const stringifyYaml=JSON.stringify;'  }));
+		b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: 'export const setIcon=()=>{}; export const requestUrl=()=>{}; export class Modal {} export class Notice {static messages=[];constructor(text){Notice.messages.push(text)}} export class TFile {} export class TFolder {} export const getFrontMatterInfo=()=>({}); export const parseYaml=JSON.parse; export const stringifyYaml=JSON.stringify;'  }));
 	} }],
 });
 const { PublishSettings, renderQuickSettings, DocumentQuickSettings, IndexNavigationStore, TFile, TFolder, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles![0]!.contents).toString('base64'));

@@ -1,10 +1,11 @@
 import { Menu, Modal, Notice, Platform, sanitizeHTMLToDom, setIcon, type App } from 'obsidian';
+import { TalkMention, mentionText } from './talkMention';
 import MarkdownIt from 'markdown-it';
 import { canAssignChild, delegationNote, type ArrangeItem } from './arrangeCore';
 import { noteBase, type ArrangeStore } from './arrangeStore';
 import { recoveryButton, renderMembers } from './arrangeMembers';
 import { type Change, consoleLink, localDraft, talkIdentity, talkLink, talkRequest, TalkError,
-	type TalkDraft, type TalkMessage, type TalkMode, type Outgoing, type Snapshot, type TalkSession } from './arrangeTalkClient';
+	type FileTalkSource, type Mention, type TalkDraft, type TalkMessage, type TalkMode, type Outgoing, type Snapshot, type TalkSession } from './arrangeTalkClient';
 
 const markdown = new MarkdownIt({ html: false, breaks: true }).disable('image');
 markdown.validateLink = (href: string) => /^https?:\/\//i.test(href);
@@ -54,6 +55,7 @@ export class ArrangeTalk {
 	private checks = 0;
 	private readonly log: HTMLElement;
 	private readonly status: HTMLElement;
+	private readonly mentions: TalkMention;
 	private readonly input: HTMLTextAreaElement;
 	private readonly tray: HTMLElement;
 	private readonly submit: HTMLButtonElement;
@@ -78,18 +80,17 @@ export class ArrangeTalk {
 
 	constructor(area: HTMLElement, private app: App, private store: ArrangeStore, readonly itemId: string,
 		private close: () => void, private commit: (action: () => Promise<void>) => Promise<boolean>,
-		private focus?: string) {
-		const item = this.current()!;
-		this.identity = talkIdentity(item);
-		this.key = 'gvkit:talk:' + JSON.stringify([app.vault.getName?.(), this.identity.item, this.identity.instance]);
+		private focus?: string, private file?: FileTalkSource) {
+		this.identity = file?.identity ?? talkIdentity(this.current()!);
+		this.key = 'gvkit:talk:' + JSON.stringify([app.vault.getName?.(), ...('file' in this.identity ? ['file:' + this.identity.file] : [this.identity.item, this.identity.instance])]);
 		area.addClass('has-talk');
 		if (Platform.isTablet) area.addClass('is-talk-tablet');
-		this.root = area.createDiv({ cls: 'gvkit-talk', attr: { 'aria-label': '事项讨论' } });
+		this.root = area.createDiv({ cls: 'gvkit-talk', attr: { 'aria-label': file ? '文件讨论' : '事项讨论' } });
 		const top = this.root.createDiv('gvkit-talk-bar');
-		button(top, '返回事项', close, 'arrow-left');
-		this.heading = top.createEl('strong', { text: item.title });
+		button(top, file ? '返回文件' : '返回事项', close, 'arrow-left');
+		this.heading = top.createEl('strong', { text: file ? file.name() : this.current()!.title });
 		button(top, '刷新讨论', () => void this.refresh(true), 'refresh-cw');
-		button(top, '关联会话', () => this.connections(), 'link');
+		if (!file) button(top, '关联会话', () => this.connections(), 'link');
 		this.members = this.root.createDiv('gvkit-talk-members');
 		this.sessions = this.root.createDiv('gvkit-talk-sessions');
 		this.log = this.root.createDiv('gvkit-talk-log');
@@ -103,28 +104,38 @@ export class ArrangeTalk {
 		files.multiple = true;
 		files.onchange = () => { void this.attach(Array.from(files.files ?? [])); files.value = ''; };
 		button(composer, '添加图片', () => files.click(), 'image-plus');
-		this.input = composer.createEl('textarea', { attr: { 'aria-label': '讨论内容', placeholder: '聊聊这件事…', rows: '1' } });
+		this.input = composer.createEl('textarea', { attr: { 'aria-label': '讨论内容', placeholder: file ? '聊聊这个文件…' : '聊聊这件事…', rows: '1' } });
 		this.input.disabled = true;
+		this.mentions = new TalkMention(this.input, () => this.snapshot, target => {
+			this.draft.mention = target;
+			this.draft.text = this.input.value;
+			this.resize(); this.persist(); this.paintTray();
+		});
 		this.input.oninput = () => { this.draft.text = this.input.value; this.resize(); this.persist(); };
 		this.input.onpaste = event => {
 			const images = Array.from(event.clipboardData?.files ?? []).filter(f => f.type.startsWith('image/'));
 			if (images.length) { event.preventDefault(); void this.attach(images); }
 		};
 		this.input.onkeydown = event => {
-			if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey
+			if (this.mentions.key(event)) return;
+			if (event.key === 'Backspace' && !this.input.value && this.draft.mention) {
+				event.preventDefault(); this.clearMention(); return;
+			}
+			if (event.key !== 'Enter' || event.shiftKey
 				|| (Platform.isMobileApp && !event.ctrlKey && !event.metaKey)) return;
 			event.preventDefault();
 			if (!event.repeat) this.send();
 		};
-		button(composer, '整理与交办', event => this.actions(event), 'more-horizontal');
+		button(composer, file ? '整理讨论' : '整理与交办', event => this.actions(event), 'more-horizontal');
 		this.submit = button(composer, '发送讨论', () => this.send(), 'arrow-up');
 		this.submit.addClass('mod-cta');
 		this.submit.disabled = true;
 		void this.restore();
 	}
 
-	private current() { return this.store.items.find(i => i.id === this.itemId); }
+	private current() { return this.file ? undefined : this.store.items.find(i => i.id === this.itemId); }
 	update() {
+		if (this.file) { this.heading.textContent = this.file.name(); return; }
 		const item = this.current();
 		if (!item || JSON.stringify(this.identity) !== JSON.stringify(talkIdentity(item))) this.close();
 		else this.heading.textContent = item.title;
@@ -250,13 +261,16 @@ export class ArrangeTalk {
 	}
 	private send(mode: TalkMode = 'chat') {
 		const item = this.current();
-		if (!item || this.submit.disabled || this.closed) return;
+		if ((!item && !this.file) || this.submit.disabled || this.closed || (this.file && mode === 'assign')) return;
+		const { mention } = this.draft;
+		if (mention && !this.available(mention)) { new Notice('被点名的讨论者已变化，请重新选择或移除点名'); return; }
+		this.mentions.hide();
 		if (mode === 'assign' && this.snapshot?.blocked) { this.connections(); return; }
 		const { text, images, quote } = this.draft;
 		if (mode === 'chat' && !text.trim() && !images.length) { this.input.focus(); return; }
 		const defaults = { chat: '', organize: '整理已确认的内容，排除否决的草案。', document: '只整理为 Markdown 文档，不开发。',
 			assign: '仅拟定交办范围，保留明确选档，排除否决和已落实的内容，等我确认。' };
-		const outgoing = { attempt: randomAttempt(), title: item.title, text: text.trim() || defaults[mode], images, quote,
+		const outgoing = { attempt: randomAttempt(), mention, title: this.file ? this.file.name() : item!.title, text: text.trim() || defaults[mode], images, quote,
 			mode, revision: this.snapshot?.revision,
 			...(mode === 'assign' && { binding: this.snapshot?.binding, targetId: this.snapshot?.controller?.targetId }) };
 		this.draft = { text: '', images: [], quote: [], pending: [...this.draft.pending, outgoing] };
@@ -277,17 +291,18 @@ export class ArrangeTalk {
 		// Capture saved material at the explicit click, even behind a slow earlier receipt.
 		const item = this.current();
 		const { mode } = outgoing;
-		const material = (mode === 'chat' && outgoing.itemNote === undefined) || (mode === 'assign' && outgoing.ownerNote === undefined)
+		const material = this.file ? (outgoing.fileContext || outgoing.itemNote !== undefined ? undefined : this.file.material().catch(() => null))
+			: (mode === 'chat' && outgoing.itemNote === undefined) || (mode === 'assign' && outgoing.ownerNote === undefined)
 			? (item && JSON.stringify(talkIdentity(item)) === JSON.stringify(this.identity)
 				? this.store.discussionMaterial(item, mode).catch(() => null) : Promise.resolve(null))
 			: undefined;
 		this.outbox = this.outbox.then(() => this.deliver(outgoing, material));
 	}
-	private async deliver(outgoing: Outgoing, material?: Promise<Pick<Outgoing, 'title' | 'itemNote' | 'ownerNote'> | null>) {
+	private async deliver(outgoing: Outgoing, material?: Promise<Pick<Outgoing, 'title' | 'itemNote' | 'ownerNote' | 'fileContext'> | null>) {
 		try {
 			if (material) {
 				const requirement = await material;
-				if (!requirement) throw new TalkError('读取已保存的事项出错，请刷新后重试', 409);
+				if (!requirement) throw new TalkError(this.file ? '文件身份已变化或读取出错，请重新打开讨论' : '读取已保存的事项出错，请刷新后重试', 409);
 				Object.assign(outgoing, requirement);
 				if (!this.closed) this.persist();
 			}
@@ -299,7 +314,8 @@ export class ArrangeTalk {
 			this.problem(error);
 			if (error instanceof TalkError && error.status >= 400 && error.status < 500) {
 				this.draft.pending = this.draft.pending.filter(p => p !== outgoing);
-				if (!this.draft.text && !this.draft.images.length && !this.draft.quote.length) {
+				if (!this.draft.text && !this.draft.mention && !this.draft.images.length && !this.draft.quote.length) {
+					this.draft.mention = outgoing.mention;
 					this.draft.text = this.input.value = outgoing.text;
 					this.draft.images = outgoing.images;
 					this.draft.quote = outgoing.quote;
@@ -323,8 +339,10 @@ export class ArrangeTalk {
 	private show(data: Snapshot) {
 		if (!Array.isArray(data.messages)) throw Error();
 		const follow = !this.snapshot || this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 64;
-		if (!this.snapshot || this.snapshot.revision !== data.revision) this.paintMembers(data);
+		const changed = this.snapshot?.revision !== data.revision;
+		if (changed) this.paintMembers(data);
 		this.snapshot = data;
+		if (changed) this.mentions.rosterChanged();
 		this.checks = 0;
 		this.error = '';
 		this.auth = false;
@@ -370,13 +388,14 @@ export class ArrangeTalk {
 		this.log.querySelectorAll('.gvkit-talk-pending').forEach(el => el.remove());
 		for (const p of this.draft.pending) {
 			const root = this.log.createDiv('gvkit-talk-pending');
+			if (p.mention) root.createDiv({ cls: 'gvkit-talk-author', text: mentionText(p.mention) });
 			root.createDiv({ text: p.text });
 			this.pictures(root, p.images);
 			if (this.queued.has(p.attempt)) root.createSpan({ text: '正在发送…' });
 			else {
 				root.createSpan({ text: '未核实收件' });
 				button(root, '核实收件', () => void this.refresh(true));
-				if (!this.error && (p.mode !== 'assign' || p.targetId === this.snapshot?.controller?.targetId))
+				if (!this.error && !(this.file && p.mode === 'assign') && (p.mode !== 'assign' || p.targetId === this.snapshot?.controller?.targetId))
 					button(root, '原请求重试', () => void this.dispatch(p));
 			}
 		}
@@ -394,6 +413,8 @@ export class ArrangeTalk {
 	private message(m: TalkMessage) {
 		const row = this.root.ownerDocument.createElement('article');
 		row.className = 'gvkit-talk-message is-' + m.role;
+		if (m.mention) row.createDiv({ cls: 'gvkit-talk-author', text: mentionText(m.mention) });
+		if (m.fileNotice) row.createDiv({ cls: 'gvkit-talk-status', text: m.fileNotice });
 		if (m.author) row.createDiv({ cls: 'gvkit-talk-author', text: m.author });
 		for (const id of m.quote ?? []) {
 			const ref = this.snapshot?.messages.find(other => other.id === id);
@@ -415,7 +436,7 @@ export class ArrangeTalk {
 		button(foot, '引用', () => this.quote(m.id), 'reply');
 		button(foot, '提取消息', event => this.actions(event, m), 'more-horizontal');
 		const proposal = m.proposal;
-		if (m.role === 'assistant' && proposal) {
+		if (!this.file && m.role === 'assistant' && proposal) {
 			const options = row.createDiv('gvkit-talk-options');
 			const add = (dest: Destination, value?: string) => {
 				if (value?.trim()) button(options, labels[dest] + (dest === 'child' ? ' · ' + value.slice(0, 12) : ''),
@@ -436,8 +457,20 @@ export class ArrangeTalk {
 		this.paintTray();
 		this.input.focus();
 	}
+	private available(target: Mention) {
+		return this.snapshot?.members.some(m => m.id === target.seat && m.profile === target.profile);
+	}
+	private clearMention() {
+		delete this.draft.mention;
+		this.persist(); this.paintTray(); this.input.focus();
+	}
 	private paintTray() {
 		this.tray.empty();
+		const target = this.draft.mention;
+		if (target) {
+			const stale = this.snapshot && !this.available(target);
+			button(this.tray, (stale ? '请重选 ' : '') + mentionText(target) + ' ×', () => this.clearMention()).addClass('gvkit-address');
+		}
 		this.draft.images.forEach((src, i) => {
 			const remove = button(this.tray, '移除图片 ' + (i + 1), () => {
 				this.draft.images.splice(i, 1); this.persist(); this.paintTray();
@@ -458,13 +491,13 @@ export class ArrangeTalk {
 		if (selected.length) {
 			const text = selected.map(m => m.text).join('\n\n');
 			for (const [dest, icon] of [['title', 'text'], ['note', 'notebook-pen'], ['child', 'list-tree'], ['document', 'file-down']] as const)
-				add(labels[dest], icon, () => this.preview(dest, text, selected));
+				if (!this.file || dest === 'document') add(labels[dest], icon, () => this.preview(dest, text, selected));
 			if (single) add(this.draft.quote.includes(single.id) ? '取消引用' : '引用并继续选择', 'reply', () => this.quote(single.id));
 		}
 		if (!single && this.snapshot) {
 			add('发给 AI 整理', 'wand-sparkles', () => this.send('organize'));
 			add('仅出文档', 'file-text', () => this.send('document'));
-			add('按此交办 · 先拟稿', 'bot', () => this.send('assign'));
+			if (!this.file) add('按此交办 · 先拟稿', 'bot', () => this.send('assign'));
 		}
 		menu.showAtMouseEvent(event);
 	}
@@ -478,31 +511,31 @@ export class ArrangeTalk {
 	}
 	private preview(dest: Destination, value: string, sources: TalkMessage[]) {
 		const item = this.current();
-		if (!item || this.closed) return;
+		if (this.closed || (!item && (!this.file || dest !== 'document'))) return;
 		const assigning = dest === 'assign';
-		const supplement = assigning && canAssignChild(item);
+		const supplement = assigning && item && canAssignChild(item);
 		const target = this.snapshot?.controller;
 		const source = sources[0]!;
 		const group = Boolean(source.round && source.seat && source.binding && source.binding === this.snapshot?.binding);
-		if (assigning && (this.snapshot?.blocked || (source.round ? !group : !target) || item.completedAt || item.occurrenceOf || item.aiHeld || item.aiPaused || item.pausedBy
+		if (assigning && (!item || this.snapshot?.blocked || (source.round ? !group : !target) || item.completedAt || item.occurrenceOf || item.aiHeld || item.aiPaused || item.pausedBy
 			|| !source.proposal?.assignment || source.proposal.done || source.role !== 'assistant')) {
 			new Notice('请先核对当前事项与主控，再拟交办'); return;
 		}
 		const title = supplement ? '创建并交办子项' : labels[dest];
-		if (assigning && this.store.items.some(i => i.assignmentSource?.item === this.identity.item
+		if (assigning && this.store.items.some(i => i.assignmentSource && i.assignmentSource.item === (item?.occurrenceOf ?? item?.id)
 			&& (i.assignmentSource.message === source.id || source.round && i.assignmentSource.round === source.round))) { new Notice('这条讨论已交办'); return; }
 		const dialog = this.modal(title);
 		const root = dialog.contentEl;
-		root.createEl('strong', { text: item.title });
+		root.createEl('strong', { text: item?.title ?? this.file!.name() });
 		if (assigning) {
 			if (source.author) root.createDiv({ text: '拟稿 · ' + source.author });
 			root.createDiv({ text: target ? '主控 · ' + sessionName(target) : '交办后由主任安排主控' });
 			root.createDiv({ text: '只交办下方内容，附讨论出处' });
 		}
-		if (dest === 'child' && item.completedAt) root.createDiv({ text: '新增子项会恢复上级为未完成' });
+		if (dest === 'child' && item?.completedAt) root.createDiv({ text: '新增子项会恢复上级为未完成' });
 		const edit = root.createEl('textarea', { attr: { rows: '6', 'aria-label': title } });
 		edit.value = value;
-		const links = sources.map(m => talkLink(item, m.id)).join(' ');
+		const links = item ? sources.map(m => talkLink(item, m.id)).join(' ') : this.file!.link();
 		const sourceTarget = consoleLink(source.source) && new URL(source.source).searchParams.get('targetId');
 		if (assigning && sourceTarget && sourceTarget !== target?.targetId) {
 			new Notice('请在当前主控下重新拟稿'); return;
@@ -521,7 +554,7 @@ export class ArrangeTalk {
 					const name = '讨论-' + new Date().toISOString().replace(/[:.]/g, '-') + '.md';
 					const file = await this.app.vault.create(name, body);
 					new Notice('已保存 ' + file.path);
-				} else {
+				} else if (item) {
 					if (assigning) {
 						const latest = await talkRequest(this.app, this.identity, 'open');
 						if (this.closed || !root.isConnected) return;
@@ -544,7 +577,7 @@ export class ArrangeTalk {
 							|| current.completedAt !== item.completedAt || canAssignChild(current) !== canAssignChild(item))
 							throw Error('事项已变化，请重新核对');
 						if (assigning) {
-							const discussion = { item: this.identity.item, message: source.id, ...(target && { targetId: target.targetId }),
+							const discussion = { item: talkIdentity(item).item, message: source.id, ...(target && { targetId: target.targetId }),
 								...(group && { round: source.round, seat: source.seat }) };
 							if (supplement) await this.store.create(text, item.id, null, undefined, null, true, { expected: item, body: links, discussion });
 							else await this.store.setDelegation(item.id, true, false, { title: text, body: links }, { expected: item, discussion });

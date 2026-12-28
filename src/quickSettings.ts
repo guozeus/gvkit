@@ -2,6 +2,7 @@ import { Modal, Notice, TFile, type App, type MarkdownView, type WorkspaceLeaf }
 import type { ReadAloudPreferences } from './publishSettings';
 import { ArrangeStore } from './arrangeStore';
 import { renderArrangeTipsSettings } from './arrangeTips';
+import { defaultMembers } from './arrangeMembers';
 
 export interface SpeechPreferencesStore {
 	getReadAloudPreferences(): ReadAloudPreferences;
@@ -103,6 +104,7 @@ export class QuickSettingsModal extends Modal {
 		this.modalEl.classList.add('gvkit-quick-settings-modal');
 		this.setTitle('GVKit 快捷设置');
 		this.cleanup = renderQuickSettings(this.contentEl, this.synth, this.store);
+		this.contentEl.createEl('button', { text: '新群默认讨论者' }).onclick = () => defaultMembers(this.app);
 		// Reuse the single ArrangeStore and perform a read-only refresh. Opening
 		// quick settings must never create a second writer or trigger day rollover.
 		void this.arrange.refreshDocument().then(() => { if (!this.closed) renderArrangeTipsSettings(this.contentEl, this.arrange); }).catch(() => {

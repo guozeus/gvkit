@@ -147,8 +147,8 @@ test('target selection uses captured file, never another active document', () =>
 	const target = h.menus.at(-1)!;
 	assert.equal(target.opened, true);
 	assert.equal(target.position?.x, 110);
-	assert.equal(target.item('发布到协作板').disabled, false);
-	target.item('发布到协作板').fire();
+	assert.equal(target.item('协作板').disabled, false);
+	target.item('协作板').fire();
 	assert.deepEqual(h.delivered, []);
 	target.item('同步到宙游文档中心').fire();
 	assert.deepEqual(h.delivered, [b.view.file]);

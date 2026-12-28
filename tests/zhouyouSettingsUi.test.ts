@@ -12,7 +12,7 @@ const shim = `
 export const notices = [];
 export const requestUrl = (req) => globalThis.__settingsRequestUrl(req);
 export class Notice { constructor(message) { notices.push(message); } }
-export class Modal {}
+export const setIcon=()=>{}, requireApiVersion=()=>true; export class Modal {}
 export class PluginSettingTab {
   constructor(app) { this.app = app; this.containerEl = document.createElement('div'); }
   hide() {}

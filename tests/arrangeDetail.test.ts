@@ -38,7 +38,12 @@ export class Menu {
  addButton(fn){const el=this.el.createEl('button'); const b={setButtonText(t){el.textContent=t;return this},setCta(){return this},onClick(f){el.onclick=f;return this}};fn(b);return this;}
 }
 export class Notice { constructor(message) { (window.notices ??= []).push(message); } }
-export class TFile { constructor(path) { this.path=path;this.name=path.split('/').pop();this.basename=this.name.slice(0,-3); } }
+export class TFile { constructor(path) { this.path=path;this.name=path.split('/').pop();this.extension=this.name.split('.').pop();this.stat={size:1};this.basename=this.name.slice(0,-3); } }
+export class FileView {
+ constructor(file) { this.file=file;this.leaf={view:this};this.containerEl=document.body.createDiv();this.contentEl=this.containerEl.createDiv('view-content'); }
+ addAction(icon,label,action) { const button=this.containerEl.createEl('button',{attr:{'aria-label':label}});button.onclick=action;return button; }
+}
+export const loadPdfJs = async () => window.pdf;
 export class TFolder {} export class Plugin {} export class WorkspaceLeaf {}
 export const setIcon=(el,icon)=>{el.dataset.icon=icon};
 export const MarkdownRenderer={render:async(app,text,el)=>{el.textContent=text}};
@@ -64,9 +69,12 @@ test('mobile note dismisses keyboard and saves without closing detail', () => ex
 for (const device of ['mobile','iPad','desktop']) test(`item discussion keeps receipts, drafts, extraction and grants separate (${device})`,
 	() => exerciseView(false, false, 'talk', false, device === 'desktop', device === 'iPad'));
 
+for (const device of ['mobile','iPad','desktop']) test('file discussion opens independently and follows the file ('+device+')',
+	() => exerciseView(false, false, 'files', false, device === 'desktop', device === 'iPad'));
+
 test('mobile detail lifts before native scrolling', () => exerciseView(false, false, 'lift'));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift' | 'dismiss' | 'talk', hashes = false, desktop = false, ipad = false) {
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift' | 'dismiss' | 'talk' | 'files', hashes = false, desktop = false, ipad = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -99,11 +107,11 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		proto.createDiv = function (options: unknown) { return this.createEl('div', options); };
 		proto.createSpan = function (options: unknown) { return this.createEl('span', options); };
 		proto.scrollIntoView = () => {};
-		await build({ stdin: { contents: `export {defaultMembers} from './src/arrangeMembers';export {ArrangeBodyEditor} from './src/arrangeBodyEditor';export {ArrangeView,registerArrange} from './src/arrangeView';export {registerSyncStatus} from './src/syncStatus';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
+		await build({ stdin: { contents: `export {registerFileTalk} from './src/fileTalk';export {FileTalkIds, fileTalkSource} from './src/fileTalkSource';export {FileView} from 'obsidian';export {defaultMembers} from './src/arrangeMembers';export {ArrangeBodyEditor} from './src/arrangeBodyEditor';export {ArrangeView,registerArrange} from './src/arrangeView';export {registerSyncStatus} from './src/syncStatus';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
 			b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
 			b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
-		const { defaultMembers, ArrangeBodyEditor, ArrangeView, registerArrange, registerSyncStatus, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		const { registerFileTalk, FileTalkIds, fileTalkSource, FileView, defaultMembers, ArrangeBodyEditor, ArrangeView, registerArrange, registerSyncStatus, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
 		if (hashes) {
 			const body = new ArrangeBodyEditor(window.document.body, '', '', {}, '', {}, () => {});
 			try {
@@ -151,6 +159,164 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			window.document.body.classList.add('is-ios','is-tablet','is-mobile');
 		}
 		if (headerMobile !== undefined) tabletPlatform.isMobileApp = Boolean(headerMobile);
+		if (headerMobile === 'files') {
+			if (desktop) tabletPlatform.isMobileApp = false;
+			const wait = async (ok: () => boolean) => {
+				for (let i=0; i<120 && !ok(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+				assert.ok(ok(),JSON.stringify((window as any).notices));
+			};
+			const id = '01927352-dcef-7696-9c34-5bb6c28937b6';
+			const md = (body: string) => '---\n' + JSON.stringify({ gvid: id, private: 'hidden' }) + '\n---\n' + body;
+			const a = await vault.create('left/fixture.md', md('original'));
+			const b = await vault.create('right/fixture.md', md('copy'));
+			const text = await vault.create('letter.txt', 'letter');
+			const left = new FileView(a), right = new FileView(b);
+			const host = left.containerEl;
+			const find = (name: string, area = host) => area.querySelector('[aria-label="'+name+'"]');
+			const open = (area = host) => find('文件讨论', area).click();
+			const input = () => find('讨论内容');
+			const ready = () => find('发送讨论')?.disabled === false;
+			const type = (value: string, data = value.slice(-1)) => {
+				input().focus(); input().value = value;
+				input().setSelectionRange(value.length,value.length);
+				input().dispatchEvent(new window.InputEvent('input',{ data, inputType:'insertText' }));
+			};
+			let key = '', cleanup!: () => void, unblock: (() => void) | undefined;
+			let delay = true;
+			const calls: any[] = [];
+			const log = new Map<string, any[]>();
+			const roster = [{id: 1, profile: 'first'}, {id: 3, profile: 'first'}];
+			let revision = -1;
+			Object.assign(app, {
+				secretStorage: { getSecret: () => key, setSecret: (_: string, value: string) => key = value },
+				loadLocalStorage: (k: string) => window.localStorage.getItem(k),
+				saveLocalStorage: (k: string, value: string) => window.localStorage.setItem(k,value),
+			});
+			Object.assign(app.workspace, { iterateAllLeaves: (fn: Function) => [left,right].forEach(v => fn(v.leaf)) });
+			Object.assign(vault, { readBinary: async (f: any) => new Uint8Array(await readFile(disk(f.path))).buffer });
+			(window as any).talkRequest = async (req: any) => {
+				const data = JSON.parse(req.body);
+				assert.ok(key && req.headers.Authorization === 'Bearer ' + key);
+				const method = req.url.split('/').pop();
+				calls.push({method,data});
+				if (delay && method === 'open') await new Promise<void>(r => unblock = r);
+				const topic = data.file ?? data.item;
+				if (!log.has(topic)) log.set(topic, []);
+				const messages = log.get(topic)!;
+				if (method === 'send') messages.push({ id: data.attempt, attempt: data.attempt, role:'user', text:data.text, mention:data.mention, quote:data.quote });
+				return { status:200,json:{messages:[...messages],revision,members:structuredClone(roster),
+					models:[{key:'first',label:'First'},{key:'next',label:'Next'}],history:[],busy:false,binding:''} };
+			};
+			registerFileTalk({ app,registerEvent() {},register(fn: () => void){ cleanup = fn; } },store);
+			try {
+				// The Arrange view/store has never been opened, loaded or initialized.
+				open();
+				assert.ok(host.textContent.includes('等待个人库同步'));
+				assert.equal(key,'');
+				assert.equal(calls.length,0);
+				const active = await vault.create('settings/gvkit/arrange-v2/activation.md','fixture');
+				for (const fn of vaultEvents.get('create') ?? []) fn(active);
+				await wait(() => !!unblock);
+				assert.equal(calls[0].data.file,id);
+				assert.equal(await vault.read(a),md('original'));
+				assert.equal(calls[0].data.fileContext,undefined);
+				type('@');
+				assert.ok(!host.querySelector('.gvkit-mention-list'));
+				unblock!();
+				await wait(ready);
+				assert.equal(host.querySelectorAll('.gvkit-mention-list button').length,2);
+				for (const key of ['ArrowDown','Enter']) input().dispatchEvent(new window.KeyboardEvent('keydown',{ key,bubbles:true }));
+				assert.equal(input().value,'');
+				assert.match(host.querySelector('.gvkit-address').textContent,/@3号/);
+				assert.ok(!find('关联会话') && !find('整理与交办'));
+				assert.ok(!calls.some(c => c.method === 'send'));
+				delay = false;
+				const saved = 'Z'.repeat(24000) + '\n[[unrelated]]\nend';
+				await writeFile(disk(a.path),md(saved));
+				type('ask'); find('发送讨论').click();
+				await wait(() => !!find('引用'));
+				const sent = calls.at(-1).data;
+				assert.equal(sent.file,id);
+				assert.equal(sent.title,'fixture.md');
+				assert.equal(sent.fileContext.text,saved);
+				assert.doesNotMatch(JSON.stringify(sent), /hidden|left\/|original/);
+				assert.equal(sent.mention.seat,3);
+				assert.ok(!host.querySelector('.gvkit-address'));
+				assert.match(host.querySelector('.gvkit-talk-author').textContent,/@3号/);
+				find('引用').click();
+				type('@');
+				host.querySelectorAll('.gvkit-mention-list button')[1].click();
+				type('draft');
+				open(right.containerEl);
+				await wait(() => !!find('1号讨论者',right.containerEl));
+				assert.notEqual(calls.at(-1).data.file,id);
+				assert.equal(find('讨论内容',right.containerEl).value,'');
+				assert.ok(!find('引用',right.containerEl));
+				left.file = text; events.get('file-open')!();
+				assert.ok(!input());
+				open(); await wait(ready);
+				const textId = calls.at(-1).data.file;
+				assert.notEqual(textId,id);
+				assert.equal(input().value,'');
+				type('from text'); find('发送讨论').click();
+				await wait(() => !!find('引用'));
+				assert.equal(calls.at(-1).data.fileContext.text,'letter');
+				assert.equal(calls.at(-1).data.mention,undefined);
+				const old = text.path;
+				await app.fileManager.renameFile(text,'next/letter2.txt'); text.name='letter2.txt';
+				for (const fn of vaultEvents.get('rename') ?? []) (fn as any)(text, old);
+				const openOther = (file: any) => { left.file=file; events.get('file-open')!(); open(); };
+				openOther(a); await wait(ready);
+				assert.equal(input().value,'draft');
+				assert.match(host.querySelector('.gvkit-address').textContent,/@3号/);
+				assert.match(host.querySelector('.gvkit-talk-tray').textContent,/ask/);
+				roster[1]!.profile = 'next'; revision--;
+				find('刷新讨论').click();
+				await wait(() => host.querySelector('.gvkit-address')?.textContent.includes('请重选'));
+				find('发送讨论').click();
+				assert.equal(input().value,'draft');
+				host.querySelector('.gvkit-address').click();
+				find('发送讨论').click();
+				await wait(() => log.get(id)?.length === 2);
+				assert.equal(calls.at(-1).data.mention,undefined);
+				assert.deepEqual(calls.at(-1).data.quote,[sent.attempt]);
+				openOther(text); await wait(ready);
+				assert.equal(calls.at(-1).data.file,textId);
+				assert.equal((await new FileTalkIds(vault).resolve(text)),textId);
+				for (const value of ['@x','a@','blur','caret']) {
+					delay=true; unblock=undefined;
+					const temp = await vault.create(value+'.txt','fixture');
+					openOther(temp); await wait(() => !!unblock);
+					type(value === 'a@' ? 'a@' : '@');
+					if (value==='@x') type(value);
+					if (value==='blur') input().blur();
+					if (value==='caret') input().setSelectionRange(0,0);
+					unblock!(); await wait(ready);
+					assert.ok(!host.querySelector('.gvkit-mention-list'));
+				}
+				delay=false;
+				const ids = new FileTalkIds(vault);
+				const source = async (file: any) => fileTalkSource(vault,store,ids,file,() => true);
+				const item = await vault.create('安排/待执行/A.md','---\n'+JSON.stringify({title:'item',gvid:id,gvkit_arrange:true,repeat_instance:textId})+'\n---\nnote');
+				const same = await source(item);
+				assert.deepEqual(same.identity,{item:id,instance:textId});
+				assert.deepEqual(await same.material(),{title:'item',itemNote:'note'});
+				let destroyed = false;
+				(window as any).pdf = { getDocument: () => ({ promise:Promise.resolve({numPages:2,
+					getPage:async (n:number) => ({ getTextContent:async () => ({items:n===1?[{str:'first'}]:[]}) }) }),
+					destroy:async () => destroyed=true }) };
+				const pdf = await source(await vault.create('doc.pdf','data'));
+				const partial = (await pdf.material()).fileContext;
+				assert.ok(destroyed);
+				assert.match(partial.notice,/1\/2/);
+				assert.equal(partial.text,'first\n\n');
+				const binary = await source(await vault.create('data.bin','\0'));
+				assert.equal((await binary.material()).fileContext.kind,'name');
+				assert.equal(await vault.read(a),md(saved));
+			} finally { cleanup(); }
+			assert.ok(!find('文件讨论') && !input());
+			return;
+		}
 		if (director || itemLinks || headerMobile !== undefined) { await store.load(); await store.initialize(); }
 		if (itemLinks || desktop) {
 			tabletPlatform.isMobileApp = false;
@@ -306,6 +472,21 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 				field.value = text;
 				field.dispatchEvent(new window.Event('input'));
 			};
+			const at = () => {
+				const field = find('讨论内容');
+				field.focus();
+				field.value += '@';
+				field.dispatchEvent(new window.InputEvent('input', { data: '@', inputType: 'insertText' }));
+			};
+			type('联系 a'); at();
+			assert.equal(root.querySelector('.gvkit-mention-list'), null);
+			type(''); at();
+			assert.ok(root.querySelector('.gvkit-mention-list'));
+			find('讨论内容').dispatchEvent(new window.KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
+			assert.ok(!root.querySelector('.gvkit-mention-list') && find('讨论内容').value === '@');
+			type(''); at();
+			root.querySelector<HTMLButtonElement>('.gvkit-mention-list button')!.click();
+			assert.match(root.querySelector('.gvkit-address')!.textContent!, /@1号/);
 			type('q1');
 			const img = new window.File(['image'], 'test.png', { type: 'image/png' });
 			const paste = new window.Event('paste', { cancelable: true });
@@ -335,6 +516,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(sent.revision, revision);
 			assert.match(sent.attempt, /^[a-f0-9]{32}$/);
 			assert.equal(sent.title, '父事项');
+			assert.equal(sent.mention.seat,1);
+			assert.ok(!root.querySelector('.gvkit-address'));
 			assert.equal(sent.itemNote, 'note0');
 			assert.doesNotMatch(JSON.stringify(sent), /draft0|第一项完整标题/);
 			type('q2');
@@ -363,6 +546,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await wait(() => root.querySelectorAll('.gvkit-talk-message').length === 2);
 			assert.equal(calls.filter(c => c.method === 'send').length, 2);
 			assert.deepEqual(messages[1].quote, [sent.attempt]);
+			assert.equal(messages[1].mention,undefined);
 			assert.equal(root.querySelector('.gvkit-talk-pending'), null);
 			const item = () => store.items.find((x: any) => x.id === parent);
 			assert.equal(item().body, 'note0');

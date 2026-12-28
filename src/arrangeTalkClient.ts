@@ -27,7 +27,27 @@ export interface Change {
 	seat?: number;
 	profile?: string;
 }
+export interface Mention {
+	seat: number;
+	profile: string;
+	label: string;
+}
+export interface FileContext {
+	kind: 'text' | 'image' | 'pdf' | 'name';
+	text?: string;
+	image?: string;
+	notice?: string;
+}
+export type TalkIdentity = ReturnType<typeof talkIdentity> | { file: string };
+export interface FileTalkSource {
+	identity: TalkIdentity;
+	name(): string;
+	link(): string;
+	material(): Promise<{ title: string; fileContext: FileContext } | { title: string; itemNote: string }>;
+}
 export interface TalkMessage {
+	mention?: Mention;
+	fileNotice?: string;
 	author?: string;
 	seat?: number;
 	profile?: string;
@@ -58,11 +78,13 @@ export interface Snapshot extends Roster {
 }
 export type TalkMode = 'chat' | 'organize' | 'assign' | 'document';
 export interface Entry {
+	mention?: Mention;
 	text: string;
 	images: string[];
 	quote: string[];
 }
 export interface Outgoing extends Entry {
+	fileContext?: FileContext;
 	revision?: number;
 	binding?: string;
 	title: string;
@@ -98,7 +120,7 @@ function hex(bytes: Uint8Array) {
 }
 async function prepareDevice(app: App) {
 	// SecretStorage holds the high-entropy bearer. Only a digest is synced in the current vault.
-	if (!app.vault.getAbstractFileByPath(V2_ACTIVATION)) throw new TalkError('正在等待自御配置同步', 401);
+	if (!app.vault.getAbstractFileByPath(V2_ACTIVATION)) throw new TalkError('正在等待个人库同步', 401);
 	const saved = app.loadLocalStorage(deviceId);
 	const slot = typeof saved === 'string' && /^[a-f0-9]{24}$/.test(saved) ? saved : hex(crypto.getRandomValues(new Uint8Array(12)));
 	const name = deviceId + '-' + slot;
@@ -126,7 +148,7 @@ function device(app: App) {
 	}
 	return ready;
 }
-export async function talkRequest<T = Snapshot>(app: App, identity: ReturnType<typeof talkIdentity> | undefined,
+export async function talkRequest<T = Snapshot>(app: App, identity: TalkIdentity | undefined,
 	method: 'open' | 'send' | 'bind' | 'projects' | 'sessions' | 'members' | 'defaults' | 'stop', data: object = {}): Promise<T> {
 	return request<T>(await device(app), method, { ...data, ...identity });
 }
@@ -150,7 +172,7 @@ async function request<T>(key: string, method: string, data: object): Promise<T>
 	if (response.status < 200 || response.status >= 300) {
 		let reason: string | undefined;
 		try { reason = response.json?.error; } catch { /* Non-JSON gateway response. */ }
-		throw new TalkError(reason || '讨论连接出错', response.status);
+		throw new TalkError(reason || (response.status === 413 ? '本次内容过大，未发送' : '讨论连接出错'), response.status);
 	}
 	return response.json as T;
 }
