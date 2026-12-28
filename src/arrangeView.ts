@@ -693,6 +693,10 @@ export class ArrangeView extends ItemView {
 	private filter: 'all' | 'today' | 'overdue' = 'all';
 	private searchOpen = false;
 	private hierarchyFilter: 'all' | 'roots' | 'leaves' = 'all';
+	private searchHierarchy: typeof this.hierarchyFilter = 'all';
+	private get activeHierarchy() {
+		return this.searchOpen && !this.choosingParent ? this.searchHierarchy : this.hierarchyFilter;
+	}
 	private delegatedOnly = false;
 	private directorHome = false;
 	private directorBar!: HTMLElement;
@@ -768,7 +772,7 @@ export class ArrangeView extends ItemView {
 	}
 	private projectsOnly = false;
 	private previousScope?: {
-		filter: 'all' | 'today' | 'overdue'; hierarchyFilter: 'all' | 'roots' | 'leaves';
+		filter: 'all' | 'today' | 'overdue'; hierarchyFilter: 'all' | 'roots' | 'leaves'; searchHierarchy: 'all' | 'roots' | 'leaves';
 		projectsOnly: boolean; searchOpen: boolean; searchDate: { day: string; grain: DateGrain } | null; query: string; scroll: number; selected: string | null;
 	};
 	private settingsButton!: HTMLButtonElement;
@@ -1319,7 +1323,7 @@ export class ArrangeView extends ItemView {
 		this.datePicker?.modal.restoreFromUpdate(snapshot.state);
 	}
 	private rememberForUpdate(dateUpdate: {kind: 'composer' | 'item' | 'batch'; id?: string; state: DatePickerUpdate} | null): void {
-		const { filter, hierarchyFilter, delegatedOnly, directorHome, snapshot, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates } = this;
+		const { filter, hierarchyFilter, searchHierarchy, delegatedOnly, directorHome, snapshot, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates } = this;
 		const scrolls = new Map(this.scrolls);
 		const query = this.searchInput.value, scroll = this.list.scrollTop;
 		const { height, maxHeight } = this.detail.style;
@@ -1332,7 +1336,7 @@ export class ArrangeView extends ItemView {
 		const choosingParent = this.choosingParent ? {...this.choosingParent} : null;
 		const parentError = this.parentError.textContent, parentErrorHidden = this.parentError.hidden;
 		(this.leaf as ReloadLeaf).gvkitResumeArrange = async view => {
-			Object.assign(view, { filter, hierarchyFilter, delegatedOnly, directorHome, snapshot, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates, scrolls });
+			Object.assign(view, { filter, hierarchyFilter, searchHierarchy, delegatedOnly, directorHome, snapshot, projectsOnly, previousScope, selected, full, searchOpen, searchScroll, searchDate, includeCompleted, showAllItemDates, scrolls });
 			view.searchInput.value = query;
 			view.syncSearch();
 			view.paintLists();
@@ -1743,10 +1747,10 @@ export class ArrangeView extends ItemView {
 			this.updateComposer();
 			return;
 		}
-		const hierarchyLabel = `事项筛选：${{ all: '全部', roots: '无上级', leaves: '无下级' }[this.hierarchyFilter]}`;
+		const hierarchyLabel = `事项筛选：${{ all: '全部', roots: '无上级', leaves: '无下级' }[this.activeHierarchy]}`;
 		this.hierarchyButton.setAttribute('aria-label', hierarchyLabel);
 		this.hierarchyButton.title = hierarchyLabel;
-		this.hierarchyButton.setAttribute('aria-pressed', String(this.hierarchyFilter !== 'all'));
+		this.hierarchyButton.setAttribute('aria-pressed', String(this.activeHierarchy !== 'all'));
 		this.contentEl.dataset.completedStyle = this.store.state.completedStyle ?? 'background';
 		this.contentEl.dataset.rootItemStyle = this.store.state.rootItemStyle;
 		const scroll = this.list.scrollTop;
@@ -1761,7 +1765,7 @@ export class ArrangeView extends ItemView {
 				if (this.delegatedOnly) void this.closeDirector();
 				else { this.projectsOnly = false; this.paintLists(); }
 			});
-		} else if (!this.choosingParent && !overview) {
+		} else if (!this.choosingParent && !overview && !this.searchOpen) {
 			if (goal) this.row(this.list, goal, 'main', true);
 			else {
 				const slot = this.list.createDiv('gvkit-arrange-row gvkit-arrange-daily-goal');
@@ -1796,9 +1800,9 @@ export class ArrangeView extends ItemView {
 			}
 			if (!items.length) this.list.createDiv({ cls: 'gvkit-arrange-empty', text:
 				this.snapshot?.errors || this.snapshot === undefined || this.store.configIssue ? '暂时无法确认全部交办状态' :
-				this.projectsOnly || this.searchOpen || this.filter !== 'all' || this.hierarchyFilter !== 'all' ? '没有符合条件的事项' :
+				this.projectsOnly || this.searchOpen || this.filter !== 'all' || this.activeHierarchy !== 'all' ? '没有符合条件的事项' :
 				'暂无交办事项。点事项旁的机器人即可交办。' });
-		} else for (const item of items) this.row(this.list, item, 'main');
+		} else for (const item of items) this.row(this.list, item, 'main', !this.choosingParent && item.id === goal?.id);
 		if (!overview && !items.length) this.list.createDiv({ cls: 'gvkit-arrange-empty', text: scoped || this.searchOpen || this.choosingParent ? '没有符合条件的事项' : this.filter === 'all' ? '想到什么，就从下面记下来。' : '这里已经清空。' });
 		this.list.scrollTop = scroll;
 		for (const pane of this.panes()) {
@@ -1924,8 +1928,8 @@ export class ArrangeView extends ItemView {
 				|| (this.directorHome && item.developmentCompleted && !item.completedAt));
 			if (this.projectsOnly) items = items.filter(item => item.developmentProject);
 			// Relationships come from all loaded items, before any visibility filter.
-			if (this.hierarchyFilter === 'roots') items = items.filter(item => item.parent === null);
-			if (this.hierarchyFilter === 'leaves') {
+			if (this.activeHierarchy === 'roots') items = items.filter(item => item.parent === null);
+			if (this.activeHierarchy === 'leaves') {
 				const parents = this.store.parentIds;
 				items = items.filter(item => !parents.has(item.id));
 			}
@@ -1945,7 +1949,7 @@ export class ArrangeView extends ItemView {
 				return true;
 			});
 		}
-		if (!this.choosingParent && !this.delegatedOnly && !this.projectsOnly && goal) items = items.filter(item => item.id !== goal.id);
+		if (!this.searchOpen && !this.choosingParent && !this.delegatedOnly && !this.projectsOnly && goal) items = items.filter(item => item.id !== goal.id);
 		return items;
 	}
 	private directChildren(id: string): ArrangeItem[] {
@@ -1960,8 +1964,8 @@ export class ArrangeView extends ItemView {
 			new Notice(this.choosingParent ? '请先完成上级选择' : this.busy ? '正在保存，请稍后再试' : '请先完成自御初始化');
 			return;
 		}
-		const { filter, hierarchyFilter, projectsOnly, searchOpen, selected } = this;
-		const previous = { filter, hierarchyFilter, projectsOnly, searchOpen, selected, searchDate: this.searchDate,
+		const { filter, hierarchyFilter, searchHierarchy, projectsOnly, searchOpen, selected } = this;
+		const previous = { filter, hierarchyFilter, searchHierarchy, projectsOnly, searchOpen, selected, searchDate: this.searchDate,
 			query: this.searchInput.value, scroll: this.list.scrollTop };
 		if (selected) { await this.select(null); if (this.selected) return; }
 		this.clearMultiForScope();
@@ -1969,7 +1973,7 @@ export class ArrangeView extends ItemView {
 		this.delegatedOnly = true;
 		this.directorHome = shortcut;
 		if (shortcut) {
-			this.filter = this.hierarchyFilter = 'all';
+			this.filter = this.hierarchyFilter = this.searchHierarchy = 'all';
 			this.projectsOnly = this.searchOpen = false;
 			this.searchDate = null;
 			this.searchInput.value = '';
@@ -2010,7 +2014,10 @@ export class ArrangeView extends ItemView {
 	}
 	private toggleSearch(): void {
 		if(this.busy&&this.multi.size)return;this.clearMultiForScope();
-		if (!this.searchOpen) this.searchScroll = this.list.scrollTop;
+		if (!this.searchOpen) {
+			this.searchScroll = this.list.scrollTop;
+			if (!this.choosingParent) this.searchHierarchy = 'all';
+		}
 		this.searchOpen = !this.searchOpen;
 		if (!this.searchOpen) this.searchInput.blur();
 		this.searchInput.value = '';
@@ -3075,9 +3082,12 @@ export class ArrangeView extends ItemView {
 	private filterMenu(event: MouseEvent): void {
 		const menu = new Menu();
 		for (const [value, label] of [['all', '全部'], ['roots', '无上级'], ['leaves', '无下级']] as const) {
-			menu.addItem(entry => entry.setTitle(`${this.hierarchyFilter === value ? '✓ ' : ''}${label}`).onClick(() => {
+			menu.addItem(entry => entry.setTitle(`${this.activeHierarchy === value ? '✓ ' : ''}${label}`).onClick(() => {
 				this.tips.start();
-				if(this.busy&&this.multi.size)return;this.clearMultiForScope();this.hierarchyFilter = value; this.paintLists(); this.list.scrollTop = 0;
+				if(this.busy&&this.multi.size)return;this.clearMultiForScope();
+				if (this.searchOpen && !this.choosingParent) this.searchHierarchy = value;
+				else this.hierarchyFilter = value;
+				this.paintLists(); this.list.scrollTop = 0;
 			}));
 		}
 		menu.addItem(entry => entry.setTitle((this.delegatedOnly ? '✓ ' : '') + '已交办 AI').setIcon('bot')

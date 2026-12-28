@@ -83,6 +83,7 @@ date: 2026-12-10
 completed_at:
 pinned: false
 ---
+附注中的独有短语。
 `);
 		data.put('安排/待执行/' + deep + '.md', `---
 gvid: ${deep}
@@ -126,7 +127,7 @@ pinned: false
 		view.choosingParent = null;
 		view.searchOpen = false;
 		view.filter = 'all';
-		view.hierarchyFilter = 'all';
+		view.hierarchyFilter = view.searchHierarchy = 'all';
 		view.includeCompleted = false;
 		view.searchInput = { value: '' };
 		view.searchDate = null;
@@ -138,7 +139,7 @@ pinned: false
 			empty() {}, createSpan() { return node(); }, createEl() { return node(); }, addClass() {}, setAttribute() {} });
 		const list: any = { rows: [], scrollTop: 0, empty() { this.rows = []; }, createDiv() { return node(); } };
 		view.list = list;
-		view.headline = node(); view.moreButton = node(); view.hierarchyButton = node(); view.searchButton = node();
+		view.directorBar = node(); view.settingsButton = node(); view.headline = node(); view.moreButton = node(); view.hierarchyButton = node(); view.searchButton = node();
 		view.contentEl = { dataset: {} };
 		view.row = (_parent: unknown, item: any, _source: string, dailyGoal = false) => list.rows.push({ id: item.id, dailyGoal });
 		view.panes = () => []; view.pruneMulti = () => {}; view.syncMulti = () => {};
@@ -148,6 +149,35 @@ pinned: false
 		view.searchOpen = true;
 		view.searchInput.value = '更深';
 		assert.deepEqual(visibleIds(), [deep], 'search semantics remain outside default folding');
+		const goal = store.items.find((item: any) => item.id === other);
+		view.dailyGoalItem = () => goal;
+		view.hierarchyFilter = 'roots';
+		let empty = false;
+		list.createDiv = (options: any) => {
+			if (options.cls === 'gvkit-arrange-empty') empty = true;
+			return node();
+		};
+		view.searchInput.value = '独有短语';
+		view.paintLists();
+		assert.deepEqual({ rows: list.rows, empty }, { rows: [{ id: grand, dailyGoal: false }], empty: false });
+		view.searchHierarchy = 'roots';
+		assert.deepEqual(visibleIds(), [], 'explicit search hierarchy still applies');
+		view.searchHierarchy = 'all';
+		view.searchInput.value = '其它根事项';
+		view.paintLists();
+		assert.deepEqual(visibleIds(), [other]);
+		assert.equal(list.rows.length, 1);
+		assert.equal(empty, false);
+		view.searchInput.value = '无命中内容';
+		view.paintLists();
+		assert.deepEqual(list.rows, []);
+		assert.equal(empty, true);
+		view.searchOpen = false;
+		view.paintLists();
+		assert.deepEqual(list.rows[0], { id: other, dailyGoal: true });
+		assert.equal(view.hierarchyFilter, 'roots');
+		view.dailyGoalItem = () => undefined;
+		view.hierarchyFilter = 'all';
 		view.searchOpen = false; view.searchInput.value = ''; view.filter = 'today';
 		assert.deepEqual(visibleIds(), [grand, deep], 'today semantics remain outside default folding');
 		view.filter = 'all';
