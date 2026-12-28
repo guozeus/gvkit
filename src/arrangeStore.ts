@@ -890,7 +890,7 @@ export class ArrangeStore {
 			|| item.title !== expected.title || item.parent !== expected.parent || item.aiPaused !== expected.aiPaused)
 			throw Error('事项已变化，请重新确认');
 		if (source && (source.item !== item.id || this.items.some(other => other.assignmentSource?.item === source.item
-			&& other.assignmentSource.message === source.message))) throw Error('请核对已有交办');
+			&& (other.assignmentSource.message === source.message || source.round && other.assignmentSource.round === source.round)))) throw Error('请核对已有交办');
 	}
 
 	create(title: string, parent: string | null, date: string | null = null, onParentRestored?: () => void, repeat: RepeatRule | null = null, delegate = false,

@@ -1,5 +1,6 @@
 import { ArrangeTalk } from './arrangeTalk';
-import { connectTalk } from './arrangeTalkClient';
+import { DirectorWeekly } from './directorWeekly';
+import { defaultMembers } from './arrangeMembers';
 import { syncDirectorSelection } from './syncStatus';
 import { STATUS_PATH, WAKE_PATH, SCHEDULE_PATH, checkLabel, readOverview, readWakeLog, newestWakeLog, recentWakes,
 	pendingRequest, readScheduleRequest, requestSchedule, wakeReason, stages, stageOf, stale,
@@ -684,6 +685,7 @@ export class ArrangeView extends ItemView {
 	private delegatedOnly = false;
 	private directorHome = false;
 	private directorBar!: HTMLElement;
+	private weekly?: DirectorWeekly;
 	private directorHealth!: HTMLElement;
 	private scheduleButton!: HTMLButtonElement;
 	private scheduleRequest: ScheduleRequest | null | undefined;
@@ -735,6 +737,8 @@ export class ArrangeView extends ItemView {
 	private lastWakeLog?: WakeLog;
 	private readingDirector = false;
 	private async refreshDirector(): Promise<void> {
+		this.weekly?.show(this.isDirectorOpen);
+		void this.weekly?.refresh();
 		const token = ++this.snapshotRequest;
 		this.readingDirector = true;
 		const [data, backup] = await Promise.all([
@@ -1037,6 +1041,7 @@ export class ArrangeView extends ItemView {
 		fallback.hidden = true;
 		setIcon(fallback, 'bot');
 		fallback.onclick = () => { void this.closeDirector(); };
+		this.weekly = new DirectorWeekly(this.app, this, root);
 		this.area = root.createDiv('gvkit-arrange-area');
 		this.list = this.area.createDiv('gvkit-arrange-list');
 		this.list.setAttribute('aria-label', '事项列表');
@@ -1685,6 +1690,7 @@ export class ArrangeView extends ItemView {
 	private paintLists(): void {
 		if (!this.headline || this.closed) return;
 		this.directorBar.hidden = !this.isDirectorOpen;
+		this.weekly?.show(this.isDirectorOpen);
 		if (this.isDirectorOpen) this.paintSchedule();
 		syncDirectorSelection(this);
 		this.cancelReorder?.();
@@ -3134,8 +3140,8 @@ export class ArrangeView extends ItemView {
 		let rowActions = [...this.store.state.rowActions];
 		const configure = (changes: Parameters<ArrangeStore['configure']>[0]) => this.configureView(changes);
 		this.headerSettings(modal.contentEl);
-		new Setting(modal.contentEl).setName('事项讨论').addButton(b => b.setButtonText('设置本机密钥')
-			.onClick(() => connectTalk(this.app, () => void this.talk?.refresh())));
+		new Setting(modal.contentEl).setName('事项讨论').addButton(b => b.setButtonText('新群默认讨论者')
+			.onClick(() => defaultMembers(this.app)));
 		renderArrangeTipsSettings(modal.contentEl, this.store, () => this.tips.update(this.store.state));
 		const names: Record<keyof typeof ARRANGE_NUMBER_SETTINGS | keyof typeof ARRANGE_FREE_SIZES, string> = {
 			listFontSize: '列表标题字号', rowHeight: '事项行高', gripHeight: '顶部抓取触摸带高度',

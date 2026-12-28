@@ -61,7 +61,8 @@ test('note hashes stay visible until heading text is entered', () => exerciseVie
 
 test('mobile note dismisses keyboard and saves without closing detail', () => exerciseView(false, false, 'dismiss'));
 
-test('item discussion keeps receipts, drafts, extraction and grants separate', () => exerciseView(false, false, 'talk'));
+for (const device of ['mobile','iPad','desktop']) test(`item discussion keeps receipts, drafts, extraction and grants separate (${device})`,
+	() => exerciseView(false, false, 'talk', false, device === 'desktop', device === 'iPad'));
 
 test('mobile detail lifts before native scrolling', () => exerciseView(false, false, 'lift'));
 
@@ -98,11 +99,11 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 		proto.createDiv = function (options: unknown) { return this.createEl('div', options); };
 		proto.createSpan = function (options: unknown) { return this.createEl('span', options); };
 		proto.scrollIntoView = () => {};
-		await build({ stdin: { contents: `export {ArrangeBodyEditor} from './src/arrangeBodyEditor';export {ArrangeView,registerArrange} from './src/arrangeView';export {registerSyncStatus} from './src/syncStatus';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
+		await build({ stdin: { contents: `export {defaultMembers} from './src/arrangeMembers';export {ArrangeBodyEditor} from './src/arrangeBodyEditor';export {ArrangeView,registerArrange} from './src/arrangeView';export {registerSyncStatus} from './src/syncStatus';export {ArrangeDatePicker} from './src/arrangeDatePicker';export {ArrangeStore} from './src/arrangeStore';export {TFile,TFolder,Platform} from 'obsidian';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'esm', outfile: join(dir, 'view.mjs'), plugins: [{ name: 'test-vault', setup(b) {
 			b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'shim' }));
 			b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: shim, loader: 'js' }));
 		} }] });
-		const { ArrangeBodyEditor, ArrangeView, registerArrange, registerSyncStatus, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
+		const { defaultMembers, ArrangeBodyEditor, ArrangeView, registerArrange, registerSyncStatus, ArrangeDatePicker, ArrangeStore, TFile, TFolder, Platform: tabletPlatform } = await import(pathToFileURL(join(dir, 'view.mjs')).href);
 		if (hashes) {
 			const body = new ArrangeBodyEditor(window.document.body, '', '', {}, '', {}, () => {});
 			try {
@@ -191,22 +192,47 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			const messages: any[] = [];
 			const calls: any[] = [];
 			let release!: () => void;
-			let savedKey = '', acceptedKey = 'fixture';
+			let savedKey = '', granted = true;
+			let revision = 1, bound = true, signature = 'absent', blocked = false;
+			const defaults = [{id:1,profile:'first'}];
+			let defaultRevision = 1;
+			const recovery = 'gvd_' + 'r'.repeat(43);
+			const roster = [{id: 1, profile: 'first'}];
+			const models = [{key: 'first', label: 'First'}, {key: 'second', label: 'Second'}];
+			Object.assign(app, { loadLocalStorage: (key: string) => window.localStorage.getItem(key),
+				saveLocalStorage: (key: string, v: string) => window.localStorage.setItem(key, v) });
 			let drop = false;
 			(app as any).secretStorage = { getSecret: () => savedKey, setSecret: (_id: string, key: string) => { savedKey = key; } };
 			(window as any).talkRequest = async (options: any) => {
 				const method = options.url.split('/').pop();
 				const data = JSON.parse(options.body);
 				calls.push({ method, data, url: options.url, auth: options.headers.Authorization });
-				if (options.headers.Authorization !== 'Bearer ' + acceptedKey) return { status: 401, json: {} };
+				if (options.headers.Authorization !== 'Bearer ' + recovery && (!granted || !savedKey || options.headers.Authorization !== 'Bearer ' + savedKey)) return { status: 401, json: {} };
 				if (method === 'projects') return { status: 200, json: { items: [{ project: session.project, title: 'A' }] } };
 				if (method === 'sessions') return { status: 200, json: { items: [session] } };
+				if (method === 'bind') {
+					assert.equal(data.binding,signature);
+					bound = !data.fresh;
+					if (data.fresh) { signature = 'detached'; blocked = false; }
+				}
+				if (method === 'defaults') {
+					if (data.action) assert.equal(data.revision,defaultRevision++);
+					if (data.action === 'add') defaults.push({id:2,profile:defaults[0]!.profile});
+					if (data.action === 'select') defaults[data.seat-1]!.profile=data.profile;
+					return { status: 200, json: { members: defaults.map(m => ({...m})), models, revision: defaultRevision } };
+				}
+				if (method === 'members') {
+					if (data.action) assert.equal(data.revision, revision++);
+					if (data.action === 'add') roster.push({id: 2,profile:roster[0]!.profile});
+					if (data.action === 'remove') roster.pop();
+					if (data.action === 'select') roster[data.seat-1]!.profile=data.profile;
+				}
 				if (method === 'send') {
 					messages.push({ id: data.attempt, role: 'user', source: session.url, status: 'confirmed', ...data });
 					if (drop) throw Error();
 					await new Promise<void>(resolve => release = resolve);
 				}
-				return { status: 200, json: { controller: session, busy: false, messages: data.item === parent ? [...messages] : [] } };
+				return { status: 200, json: { blocked, controller: bound ? session : undefined, members: roster.map(m => ({...m})), models, revision, binding: signature, busy: false, messages: data.item === parent ? [...messages] : [] } };
 			};
 			await view.select(parent);
 			const pane = view.currentPane;
@@ -214,18 +240,40 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await pane.save();
 			view.input.value = 'draft0';
 			pane.scroll.scrollTop = 44;
-			click('事项讨论');
-			await wait(() => find('连接控制台'));
-			assert.equal(calls[0].auth, undefined);
-			click('连接控制台');
+			click('事项讨论', view.currentPane.root);
+			assert.equal(view.talk.itemId, view.selected);
 			const modal = () => (window as any).lastModal.contentEl;
-			const connectPage = 'https://grealm.net/codex-console/arrange-connect';
-			assert.equal(modal().querySelector('a').href, connectPage);
-			assert.equal(modal().querySelector('input').type, 'password');
-			modal().querySelector('input').value = 'fixture';
-			modal().querySelector('button').click();
 			await wait(() => !find('发送讨论').disabled);
-			assert.equal(calls.at(-1).auth, 'Bearer fixture');
+			assert.match(savedKey, /^gva_[0-9a-f]{64}$/);
+			const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(savedKey))),
+				b => b.toString(16).padStart(2, '0')).join('');
+			const proof = await vault.read(files.get('settings/gvkit/talk-' + hash + '.md'));
+			assert.equal(proof, '<!-- gvkit-talk-v1 ' + hash + ' -->\n');
+			assert.equal(calls.at(-1).auth, 'Bearer ' + savedKey);
+			assert.ok(!find('连接控制台') && !find('移除1号讨论者'));
+			defaultMembers(app);
+			await wait(() => find('1号讨论者', modal()));
+			find('1号讨论者',modal()).value = 'second';
+			find('1号讨论者',modal()).dispatchEvent(new window.Event('change'));
+			await wait(() => modal().textContent.includes('已保存'));
+			click('添加讨论者',modal());
+			await wait(() => find('2号讨论者',modal()));
+			assert.equal(find('2号讨论者',modal()).value,'second');
+			assert.ok(!find('移除1号讨论者',modal()));
+			(window as any).lastModal.close();
+			assert.equal(find('1号讨论者').value, 'first');
+			find('1号讨论者').value = 'second';
+			find('1号讨论者').dispatchEvent(new window.Event('change'));
+			await wait(() => !view.talk.changing);
+			click('添加讨论者');
+			await wait(() => find('2号讨论者'));
+			assert.equal(find('2号讨论者').value, 'second');
+			find('2号讨论者').value = 'first';
+			find('2号讨论者').dispatchEvent(new window.Event('change'));
+			await wait(() => !view.talk.changing);
+			assert.equal(find('1号讨论者').value, 'second');
+			click('移除2号讨论者');
+			await wait(() => !find('2号讨论者'));
 			click('关联会话');
 			click('按项目选择', modal());
 			await wait(() => modal().querySelector('.gvkit-talk-list button'));
@@ -236,6 +284,23 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await wait(() => !find('发送讨论').disabled);
 			assert.equal(calls.at(-1).data.url, session.url);
 			assert.equal(calls.filter(c => c.method === 'send').length, 0);
+			bound = false;
+			blocked = true;
+			await view.talk.refresh();
+			click('原主控待核实');
+			assert.ok(modal().textContent.includes('重新拟稿'));
+			click('解除关联', modal());
+			await wait(() => !find('原主控待核实'));
+			assert.ok(!bound && !blocked);
+			assert.equal(calls.at(-1).data.binding, 'absent');
+			assert.equal(calls.at(-1).data.fresh, true);
+			click('关联会话');
+			find('控制台会话链接',modal()).value = session.url;
+			click('只关联，不发送',modal());
+			await wait(() => !view.talk.binding);
+			assert.equal(calls.filter(c => c.method === 'send').length, 0);
+			assert.ok(bound);
+			signature = 'absent';
 			const type = (text: string) => {
 				const field = find('讨论内容');
 				field.value = text;
@@ -247,28 +312,27 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			Object.defineProperty(paste, 'clipboardData', { value: { files: [img] } });
 			find('讨论内容').dispatchEvent(paste);
 			await wait(() => find('移除图片 1'));
-			acceptedKey = 'replacement';
+			granted = false;
 			click('刷新讨论');
-			await wait(() => find('连接控制台'));
+			await wait(() => view.talk.auth);
 			assert.ok(find('发送讨论').disabled);
-			assert.match(root.querySelector('.gvkit-talk-status')!.textContent, /重新连接/);
-			click('连接控制台');
-			assert.equal(modal().querySelector('a').href, connectPage);
-			assert.equal(modal().querySelector('input').value, '');
-			modal().querySelector('input').value = acceptedKey;
-			modal().querySelector('button').click();
+			assert.ok(!find('连接控制台'));
+			granted = true;
+			click('刷新讨论');
 			await wait(() => !find('发送讨论').disabled);
-			assert.equal(calls.at(-1).auth, 'Bearer replacement');
+			assert.equal(calls.at(-1).auth, 'Bearer ' + savedKey);
 			assert.equal(calls.at(-1).method, 'open');
 			assert.equal(calls.filter(c => c.method === 'send').length, 0);
 			assert.equal(find('讨论内容').value, 'q1');
 			assert.ok(find('移除图片 1'));
 			click('发送讨论');
 			assert.equal(find('讨论内容').value, '');
+			await wait(() => calls.at(-1).method === 'send');
 			const sent = calls.at(-1).data;
 			assert.equal(sent.item, parent);
 			assert.match(sent.images[0], /^data:image\/png;base64,/);
-			assert.equal(sent.targetId, session.targetId);
+			assert.ok(!sent.targetId);
+			assert.equal(sent.revision, revision);
 			assert.match(sent.attempt, /^[a-f0-9]{32}$/);
 			assert.doesNotMatch(JSON.stringify(sent), /draft0|note0/);
 			type('q2');
@@ -277,7 +341,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(pane.scroll.scrollTop, 44);
 			assert.equal(view.input.value, 'draft0');
 			await view.select(first);
-			click('事项讨论');
+			click('事项讨论', view.currentPane.root);
+			assert.equal(view.talk.itemId, view.selected);
 			await wait(() => !find('发送讨论').disabled);
 			assert.equal(find('讨论内容').value, '');
 			type('child-draft');
@@ -286,7 +351,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(root.querySelector('.gvkit-talk-message'), null);
 			assert.equal(find('讨论内容').value, 'child-draft');
 			await view.select(parent);
-			click('事项讨论');
+			click('事项讨论', view.currentPane.root);
+			assert.equal(view.talk.itemId, view.selected);
 			await wait(() => find('引用'));
 			assert.equal(find('讨论内容').value, 'q2');
 			click('引用');
@@ -373,7 +439,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			for (const mode of ['organize', 'document', 'assign']) {
 				type('q-' + mode);
 				view.talk.send(mode);
-				await wait(() => !find('发送讨论').disabled);
+				await wait(() => !view.talk.sending);
 			}
 			const requests = calls.filter(c => c.method === 'send').map(c => c.data);
 			for (const request of requests.filter(r => r.mode !== 'assign')) assert.ok(!('ownerNote' in request));
@@ -385,10 +451,21 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			current.body.value = owner;
 			current.title.value = savedTitle;
 			current.composing = false;
-			messages.push({ id: 'm3', role: 'assistant', text: 'P3', source: session.url,
+			bound = false;
+			messages.push({ id: 'm3', role: 'assistant', text: 'P3', source: '', author: '2号 · Second', seat: 2, binding: signature, round: 'r3',
 				proposal: { assignment: owner + ' / draft' } });
 			await view.talk.refresh();
 			const choices = root.querySelectorAll<HTMLButtonElement>('.gvkit-talk-options [aria-label="确认交办"]');
+			choices[choices.length - 1]!.click();
+			assert.match(modal().textContent, /2号 · Second/);
+			signature = 'changed';
+			const stale = modal().querySelector('button.mod-cta');
+			stale.click();
+			await wait(() => !stale.disabled);
+			assert.equal(item().developmentCompleted, true);
+			assert.ok(!item().aiDelegated);
+			signature = 'absent';
+			await view.talk.refresh();
 			choices[choices.length - 1]!.click();
 			const text = modal().querySelector('textarea');
 			assert.equal(text.value, owner + ' / draft');
@@ -402,9 +479,33 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(updated.ai_delegated, true);
 			assert.notEqual(updated.ai_assignment.id, grant.id);
 			assert.equal(updated.ai_assignment.title, 'approved-only');
+			assert.deepEqual(updated.ai_assignment.discussion, {item:parent,message:'m3',round:'r3',seat:2});
 			assert.equal(updated.ai_assignment.body, '[讨论原文](obsidian://gvkit-arrange?item=' + parent + '&message=m3)');
 			assert.equal(updated.title, savedTitle);
 			assert.ok((await vault.read(file)).endsWith(owner + '\n\n---\n\n【AI 回复】ignore-history'));
+			type('first-quick');
+			click('发送讨论');
+			type('second-quick');
+			click('发送讨论');
+			type('draft-quick');
+			await wait(() => !view.talk.sending && !view.talk.loading);
+			const quick = calls.filter(c => c.method === 'send').slice(-2);
+			assert.deepEqual(quick.map(c => c.data.text), ['first-quick','second-quick']);
+			assert.notEqual(quick[0].data.attempt, quick[1].data.attempt);
+			assert.equal(find('讨论内容').value, 'draft-quick');
+			assert.equal(root.querySelector('.gvkit-talk-pending'), null);
+			granted=false;
+			await view.talk.refresh();
+			assert.ok(find('发送讨论').disabled);
+			click('恢复本机');
+			assert.ok(modal().textContent.includes('撤销'));
+			modal().querySelector('input').value = recovery;
+			modal().querySelector('.mod-cta').click();
+			await wait(() => !find('发送讨论').disabled);
+			assert.equal(savedKey,recovery);
+			assert.equal(calls.at(-1).auth,'Bearer ' + recovery);
+			assert.equal(await vault.read(files.get('settings/gvkit/talk-' + hash + '.md')),proof);
+			assert.equal(find('讨论内容').value, 'draft-quick');
 			for (const call of calls) assert.equal(call.url, 'https://grealm.net/codex-console/api/arrange/' + call.method);
 			return;
 		}
