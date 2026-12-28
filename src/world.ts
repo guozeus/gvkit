@@ -36,6 +36,10 @@ export function parseDigest(raw: string): Digest {
 	return d;
 }
 
+export function isArchive(source: string) {
+	return /^(自由微信|CDT·404文库)/.test(source);
+}
+
 export function link(url: string) {
 	if (url.length > 500 || /[\s\\]|\.\./.test(url)) return '';
 	if (/^https:\/\/t\.me\/tnews365\/\d+$/.test(url)) return url.replace('https://t.me/', 'https://t.me/s/');
@@ -47,6 +51,7 @@ export function link(url: string) {
 		/^techcrunch\.com\/\d{4}\/\d\d\/\d\d\/[\w-]+\/$/,
 		/^simonwillison\.net\/\d{4}\/[A-Za-z]+\/\d{1,2}\/[\w.-]+\/$/,
 		/^www\.v2ex\.com\/t\/\d+$/,
+		/^www1\.folha\.uol\.com\.br\/[a-z-]+\/\d{4}\/\d\d\/[a-z0-9-]+\.shtml$/,
 		/^victimsofcommunism\.org\/[a-z0-9-]+\/$/,
 		/^www\.404media\.co\/[\w-]+\/$/,
 		/^arstechnica\.com\/[\w-]+\/\d{4}\/\d\d\/[\w-]+\/$/,
@@ -261,13 +266,13 @@ export class WorldPanel {
 						add(line,'small',reportDate(h)+' · '+h.source+' · '+h.status);
 						if (h.observed && Number.isFinite(h.observed)) add(line,'small',' · '+date(h.observed)+' 发现改稿');
 						if (link(h.url)) {
-							const a=add(line,'a',/^(CDT|自由微信)/.test(h.source) ? '存档 ↗' : '原文 ↗');
+							const a=add(line,'a',isArchive(h.source) ? '存档 ↗' : '原文 ↗');
 							a.href=link(h.url); a.target='_blank'; a.rel='noopener noreferrer';
 						}
 						if (h.title!==r.title) add(line,'strong',h.title);
 						if (h.summary!==r.summary) add(line,'p',h.summary);
 						if (h.detail) add(line,'p',h.detail);
-						if (h.source.startsWith('CDT') && h===e.history[0]) add(line,'small','据订阅正文 · 存档页可能要求验证');
+						if (h.source.startsWith('CDT·404文库') && h===e.history[0]) add(line,'small','据订阅正文 · 存档页可能要求验证');
 					}
 				}
 				index+=8;

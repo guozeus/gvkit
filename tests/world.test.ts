@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Window } from 'happy-dom';
-import { WorldPanel, rank, link, parseDigest } from '../src/world.ts';
+import { WorldPanel, rank, link, isArchive, parseDigest } from '../src/world.ts';
 
 const now = Date.now();
 function item(i: number) {
@@ -73,4 +73,14 @@ test('world accepts only selected editions and direct article links', () => {
 		assert.equal(link(url+'?next=bad'),'');
 	}
 	for (const url of ['https://openai.com@evil.invalid/index/a/','https://openai.com/index/../','https://openai.com/index/%2e%2e/','https://t.me/share/url']) assert.equal(link(url),'');
+});
+
+test('world distinguishes reporting, comparisons and archives', () => {
+	assert.equal(isArchive('CDT'),false);
+	assert.equal(isArchive('CDT·404维修站'),false);
+	assert.equal(isArchive('CDT·404文库'),true);
+	assert.equal(isArchive('自由微信 · 测试'),true);
+	const page = 'https://www1.folha.uol.com.br/test/2001/01/example.shtml';
+	assert.equal(link(page),page);
+	assert.equal(link(page+'?redirect=1'),'');
 });
