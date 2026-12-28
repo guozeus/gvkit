@@ -276,13 +276,14 @@ export class ArrangeTalk {
 		this.log.scrollTop = this.log.scrollHeight;
 		// Capture saved material at the explicit click, even behind a slow earlier receipt.
 		const item = this.current();
-		const material = outgoing.mode === 'assign' && outgoing.ownerNote === undefined
+		const { mode } = outgoing;
+		const material = (mode === 'chat' && outgoing.itemNote === undefined) || (mode === 'assign' && outgoing.ownerNote === undefined)
 			? (item && JSON.stringify(talkIdentity(item)) === JSON.stringify(this.identity)
-				? this.store.discussionRequirement(item).catch(() => null) : Promise.resolve(null))
+				? this.store.discussionMaterial(item, mode).catch(() => null) : Promise.resolve(null))
 			: undefined;
 		this.outbox = this.outbox.then(() => this.deliver(outgoing, material));
 	}
-	private async deliver(outgoing: Outgoing, material?: Promise<{ title: string; ownerNote: string } | null>) {
+	private async deliver(outgoing: Outgoing, material?: Promise<Pick<Outgoing, 'title' | 'itemNote' | 'ownerNote'> | null>) {
 		try {
 			if (material) {
 				const requirement = await material;

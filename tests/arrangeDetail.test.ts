@@ -334,7 +334,9 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.ok(!sent.targetId);
 			assert.equal(sent.revision, revision);
 			assert.match(sent.attempt, /^[a-f0-9]{32}$/);
-			assert.doesNotMatch(JSON.stringify(sent), /draft0|note0/);
+			assert.equal(sent.title, '父事项');
+			assert.equal(sent.itemNote, 'note0');
+			assert.doesNotMatch(JSON.stringify(sent), /draft0|第一项完整标题/);
 			type('q2');
 			click('返回事项');
 			assert.equal(view.currentPane, pane);
@@ -436,12 +438,29 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			current.body.value = 'unsubmitted-body';
 			current.title.value = 'unsubmitted-title';
 			messages.push({ id: 'rejected', role: 'assistant', text: 'discarded-option', source: session.url });
+			// The editor, cached item and saved file can all differ when another device saves.
+			const original = await vault.read(file);
+			const fields = JSON.parse(original.split('---')[1]!);
+			const fullNote = '开头\n' + '附注正文'.repeat(5500) + '\n末尾\n\n---\n\n【AI 回复】旧观点\n';
+			await vault.process(file, () => '---\n' + JSON.stringify({...fields, title: '已同步标题'}) + '\n---\n' + fullNote);
+			type('q-context');
+			click('发送讨论');
+			assert.equal(find('讨论内容').value, '');
+			await wait(() => !view.talk.sending);
+			const chat = calls.find(c => c.data.text === 'q-context')!.data;
+			assert.equal(chat.title, '已同步标题');
+			assert.equal(chat.itemNote, fullNote);
+			assert.equal(chat.mode, 'chat');
+			assert.doesNotMatch(JSON.stringify(chat), /unsubmitted|discarded-option/);
+			assert.equal(current.body.value, 'unsubmitted-body');
+			await vault.process(file, () => original);
 			for (const mode of ['organize', 'document', 'assign']) {
 				type('q-' + mode);
 				view.talk.send(mode);
 				await wait(() => !view.talk.sending);
 			}
 			const requests = calls.filter(c => c.method === 'send').map(c => c.data);
+			assert.ok(calls.every(c => !('itemNote' in c.data) || (c.method === 'send' && c.data.mode === 'chat')));
 			for (const request of requests.filter(r => r.mode !== 'assign')) assert.ok(!('ownerNote' in request));
 			const proposalRequest = requests.at(-1);
 			assert.equal(proposalRequest.mode, 'assign');

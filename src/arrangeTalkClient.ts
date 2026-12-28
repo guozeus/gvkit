@@ -69,6 +69,7 @@ export interface Outgoing extends Entry {
 	attempt: string;
 	targetId?: string;
 	mode: TalkMode;
+	itemNote?: string;
 	ownerNote?: string;
 }
 export interface TalkDraft extends Entry {

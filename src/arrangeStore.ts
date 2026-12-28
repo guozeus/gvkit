@@ -803,8 +803,8 @@ export class ArrangeStore {
 		if (!(file instanceof TFile)) throw Error('事项已移动或删除，请刷新后重试');
 		return file;
 	}
-	/** Read the saved requirement for an explicit discussion handoff, never the editor draft. */
-	async discussionRequirement(item: ArrangeItem) {
+	/** Read only the saved item or occurrence, never the live editor draft. */
+	async discussionMaterial(item: ArrangeItem, mode: 'chat' | 'assign') {
 		const { fields, body } = documentParts(await this.app.vault.read(this.file(item.id)));
 		if (fields.gvkit_arrange !== true || fields.gvid !== (item.occurrenceOf ?? item.id)) throw Error();
 		const record = item.occurrenceId
@@ -812,7 +812,9 @@ export class ArrangeStore {
 			: fields;
 		if (!record || typeof record.title !== 'string' || (!item.occurrenceId &&
 			(fields.repeat_closed || (fields.repeat_instance ?? undefined) !== item.repeatInstance))) throw Error();
-		return { title: record.title, ownerNote: delegationNote(item.occurrenceId ? String(record.body ?? '') : body).owner };
+		const note = item.occurrenceId ? String(record.body ?? '') : body;
+		return mode === 'chat' ? { title: record.title, itemNote: note }
+			: { title: record.title, ownerNote: delegationNote(note).owner };
 	}
 
 	/** Append the document link to the latest ordinary item's note. */
