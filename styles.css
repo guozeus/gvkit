@@ -750,3 +750,30 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-weekly-hint, .gvkit-weekly-log { color: var(--text-muted); }
 .gvkit-weekly-log { border-top: 1px solid var(--background-modifier-border); padding-block: 3px; }
 .gvkit-weekly-message { color: var(--text-accent); }
+
+/* Keep the active editor mounted and the view header accessible. */
+.gvkit-world-entry.clickable-icon { width:28px; height:28px; flex:none; padding:4px; }
+.gvkit-world-entry[aria-pressed="true"], .gvkit-world nav button[aria-pressed="true"] { background:var(--interactive-accent); color:var(--text-on-accent); --icon-color:var(--text-on-accent); }
+.gvkit-world { position:absolute; inset:0; z-index:12; overflow:auto; overscroll-behavior:contain; background:var(--background-primary); overflow-wrap:anywhere; padding:0 14px calc(30px + env(safe-area-inset-bottom)); }
+.gvkit-world > div { max-width:42rem; margin:auto; }
+.gvkit-world header, .gvkit-world nav, .gvkit-world details > div { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.gvkit-world header { padding:10px 0 6px; }
+.gvkit-world header small { margin-right:auto; }
+.gvkit-world small { color:var(--text-muted); font-size:12px; line-height:1.55; }
+.gvkit-world > div > div > small { display:block; color:var(--text-warning); }
+.gvkit-world button { min-height:34px; padding:4px 9px; font-size:13px; box-shadow:none; }
+.gvkit-world input { width:min(75%,22rem); margin:6px 5px 6px 0; }
+.gvkit-world nav { padding:4px 0; }
+.gvkit-world details { border-bottom:1px solid var(--background-modifier-border); }
+.gvkit-world summary { cursor:pointer; padding:13px 0; line-height:1.45; }
+.gvkit-world summary strong { font-size:1.04em; }
+.gvkit-world summary span { display:block; font-size:.94em; margin:5px 0; }
+.gvkit-world article { padding:10px 0; font-size:.9em; }
+.gvkit-world article a { display:inline-block; margin-left:8px; padding:6px; }
+.gvkit-world article p { margin:3px 0; }
+.gvkit-world article strong { display:block; font-size:inherit; }
+.gvkit-world details > div { gap:4px; }
+.gvkit-world summary::marker { color:var(--text-faint); }
+.gvkit-world header button { background:transparent; color:var(--text-muted); }
+.is-mobile .gvkit-world button { min-height:40px; }
+.is-mobile .gvkit-world-entry.clickable-icon { width:30px; min-height:32px; }

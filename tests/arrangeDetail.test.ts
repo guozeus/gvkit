@@ -707,6 +707,15 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 				registerDomEvent: view.registerDomEvent.bind(view) };
 			registerSyncStatus(plugin, registerArrange(plugin).toggleDirector);
 			const bot = host.querySelector<HTMLButtonElement>('.gvkit-director-entry')!;
+			const paper = host.querySelector<HTMLButtonElement>('.gvkit-world-entry')!;
+			assert.equal(bot.nextElementSibling, paper);
+			paper.click();
+			assert.equal(paper.getAttribute('aria-pressed'), 'true');
+			assert.ok(host.querySelector('.gvkit-world'));
+			paper.click();
+			assert.equal(host.querySelector('.gvkit-world'), null);
+			assert.equal(view.list.scrollTop, 73);
+			assert.equal(view.searchInput.value, '第二项');
 			const waitFor = async (done: () => boolean) => {
 				for (let n = 0; n < 100 && !done(); n++) await new Promise(resolve => setTimeout(resolve, 5));
 				assert.ok(done());

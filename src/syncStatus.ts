@@ -1,3 +1,4 @@
+import { WorldPanel } from './world';
 import { Notice, setIcon, type App, type EventRef, type Plugin } from 'obsidian';
 
 import { readOverview, stale, STATUS_PATH } from './directorStatus';
@@ -71,6 +72,8 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
  let label: HTMLElement | null = null;
  let disposed = false;
  let director: HTMLButtonElement | null = null;
+ let world: WorldPanel | undefined;
+ let paper: HTMLButtonElement | undefined;
  let revision = 0;
  const badge = async () => {
   if (!director || !app.vault) return;
@@ -110,6 +113,7 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
   const view = app.workspace.getMostRecentLeaf()?.view;
   const parent = view?.containerEl.querySelector<HTMLElement>('.view-header .view-actions')
    ?? view?.containerEl.querySelector<HTMLElement>('.view-header');
+  if (paper && paper.parentElement !== parent) { world?.close(); paper.remove(); }
   if (!parent) { button?.remove(); director?.remove(); if (view) syncDirectorSelection(view); return; }
   const doc = parent.ownerDocument;
   if (!button) {
@@ -132,13 +136,26 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
     entry.onclick = async () => {
      if (entry.disabled) return;
      entry.disabled = true;
-     try { await toggleDirector(); }
+     try { world?.close(); await toggleDirector(); }
      catch (error) { console.error('切换办公室主任出错', error); new Notice('切换办公室主任出错，请重试'); }
      finally { entry.disabled = false; refresh(); }
     };
    }
    if (button.nextElementSibling !== director) button.after(director);
    if (view) syncDirectorSelection(view);
+  }
+  if (app.vault) {
+   if (!paper) {
+    paper = doc.createElement('button');
+    paper.type = 'button';
+    paper.className = 'gvkit-world-entry clickable-icon';
+    paper.title = '看世界';
+    paper.setAttribute('aria-label', paper.title);
+    setIcon(paper, 'newspaper');
+    world = new WorldPanel(app, paper);
+   }
+   const after = director ?? button;
+   if (after.nextElementSibling !== paper) after.after(paper);
   }
   const state = syncState(sync, doc.defaultView?.navigator.onLine !== false);
   const presentation = states[state];
@@ -172,6 +189,6 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
   plugin.registerDomEvent(window, 'focus', () => { void badge(); });
  }
  listen(app.workspace.containerEl.ownerDocument);
- plugin.register(() => { disposed = true; detach(); button?.remove(); director?.remove(); });
+ plugin.register(() => { disposed = true; world?.close(); paper?.remove(); detach(); button?.remove(); director?.remove(); });
  app.workspace.onLayoutReady(refresh);
 }
