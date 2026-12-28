@@ -205,10 +205,18 @@ async function exerciseView(sync: boolean, focusMobile?: boolean | 'split', note
 		view = new ArrangeView({ app, contentEl: root, containerEl: host }, store); await view.onOpen();
 
 		if (noteSearch) {
+			const targets: number[] = [];
+			const reveal = window.HTMLElement.prototype.scrollIntoView;
+			const replies: string[] = [];
+			proto.scrollIntoView = function (...args: any[]) {
+				if (this.classList.contains('is-current-hit')) replies.push(this.textContent);
+				reveal.apply(this, args);
+			};
 			const source = '开头 **Alpha** 和 alpha\n\n---\n\n【AI 回复】ALPHA';
 			await store.edit(id, coloredTitle, source, null);
 			view.toggleSearch();
 			const search = (value: string) => { view.searchInput.value = value; view.searchInput.oninput(); };
+			assert.equal(view.searchInput.placeholder, '搜索标题或附注');
 			search(' aLpHa ');
 			const result = view.list.querySelector('[data-id="' + id + '"] .gvkit-arrange-title');
 			assert.ok(result, 'a body-only match opens from the list');
@@ -221,6 +229,11 @@ async function exerciseView(sync: boolean, focusMobile?: boolean | 'split', note
 			assert.equal(nav.textContent, '1/3');
 			assert.equal(current(), 'Alpha');
 			assert.equal(editor.hasFocus, false);
+			const scrollIntoView = editor.constructor.scrollIntoView;
+			editor.constructor.scrollIntoView = (pos: number, options: any) => {
+				if (options.y === 'center') targets.push(pos);
+				return scrollIntoView(pos, options);
+			};
 			editor.dispatch({ selection: { anchor: 1, head: 2 } });
 			step('chevron-up');
 			assert.equal(nav.textContent, '3/3');
@@ -229,6 +242,8 @@ async function exerciseView(sync: boolean, focusMobile?: boolean | 'split', note
 			step('chevron-down');
 			assert.equal(nav.textContent, '2/3');
 			assert.equal(current(), 'alpha');
+			assert.deepEqual(replies, ['ALPHA']);
+			assert.deepEqual(targets, [source.indexOf('Alpha'), source.indexOf('alpha')]);
 			assert.deepEqual([editor.state.selection.main.anchor, editor.state.selection.main.head], [1, 2]);
 			assert.equal(pane.dirty(), false);
 			editor.dispatch({ changes: { from: 0, insert: 'Alpha ' } });

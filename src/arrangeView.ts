@@ -1022,7 +1022,7 @@ export class ArrangeView extends ItemView {
 		this.parentError.hidden = true;
 		this.searchBar = root.createDiv('gvkit-arrange-search');
 		this.searchBar.hidden = true;
-		this.searchInput = this.searchBar.createEl('input', { type: 'search', attr: { placeholder: '搜索标题或附注', 'aria-label': '搜索标题或附注' } });
+		this.searchInput = this.searchBar.createEl('input', { type: 'search' });
 		this.searchInput.oninput = () => { if(this.busy&&this.multi.size)return; this.clearMultiForScope(); this.paintLists(); this.list.scrollTop = 0; };
 		this.showAllDatesButton = iconButton(this.searchBar, '显示所有事项日期', 'calendar-days', () => {
 			this.showAllItemDates = !this.showAllItemDates; this.syncSearch(); this.paintLists();
@@ -2020,6 +2020,8 @@ export class ArrangeView extends ItemView {
 		if (this.searchOpen) this.searchInput.focus({ preventScroll: true });
 	}
 	private syncSearch(): void {
+		this.searchInput.placeholder = this.choosingParent ? '搜索事项标题' : '搜索标题或附注';
+		this.searchInput.setAttribute('aria-label', this.searchInput.placeholder);
 		this.searchBar.hidden = !this.searchOpen;
 		this.searchButton.setAttribute('aria-pressed', String(this.searchOpen));
 		this.multiAllButton.hidden = Boolean(this.choosingParent);
