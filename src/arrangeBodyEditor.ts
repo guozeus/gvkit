@@ -1,3 +1,4 @@
+import { noteMarks } from './arrangeNoteSearch';
 import { applyStyleToSourceSelection, isColorDelimiterStrike, toggleBoldInSourceSelection, toggleTitleBold, titleBoldRanges, type ArrangeStyleAction } from './formatting';
 import { noteChanges } from './arrangeNote';
 import { ChangeSet, EditorState, StateField, Transaction, type Range } from '@codemirror/state';
@@ -337,7 +338,7 @@ export class ArrangeBodyEditor {
 			}))],
 		});
 		this.editor = new EditorView({ parent, state: EditorState.create({ doc: value, extensions: [
-			parsed, markdownSupport({ extensions: [GFM, arrangeSyntax], addKeymap: false, completeHTMLTags: false, pasteURLAsLink: false }),
+			parsed, noteMarks, markdownSupport({ extensions: [GFM, arrangeSyntax], addKeymap: false, completeHTMLTags: false, pasteURLAsLink: false }),
 			history(), keymap.of([
 				{ key: 'Enter', run: insertNewlineContinueMarkupCommand({ nonTightLists: false }) },
 				{ key: 'Backspace', run: deleteMarkupBackward },

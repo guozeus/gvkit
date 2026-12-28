@@ -1,3 +1,4 @@
+import { ArrangeNoteSearch, searchRanges } from './arrangeNoteSearch';
 import { ArrangeTalk } from './arrangeTalk';
 import { DirectorWeekly } from './directorWeekly';
 import { defaultMembers } from './arrangeMembers';
@@ -72,12 +73,7 @@ function paintStyledTitle(label: HTMLElement, item: Pick<ArrangeItem, 'title' | 
 	const segments = gvkitStyledTextSegments(source, true);
 	const plain = segments.map(segment => segment.text).join('');
 	if (plain !== item.title) { label.textContent = item.title; return; }
-	const matches: { from: number; to: number }[] = [];
-	if (query) {
-		const lower = plain.toLowerCase();
-		for (let from = lower.indexOf(query); from >= 0; from = lower.indexOf(query, from + query.length))
-			matches.push({ from, to: from + query.length });
-	}
+	const matches = searchRanges(plain, query);
 	let offset = 0;
 	for (const segment of segments) {
 		const end = offset + segment.text.length;
@@ -143,6 +139,7 @@ interface DetailPaneHost {
 class DetailPane {
 	private replies!: HTMLElement;
 	private feedbackText = '';
+	readonly noteSearch?: ArrangeNoteSearch;
 	readonly root: HTMLElement;
 	readonly scroll: HTMLElement;
 	readonly children: HTMLElement;
@@ -250,6 +247,17 @@ class DetailPane {
 		copy.addEventListener('pointerdown', event => event.preventDefault());
 		this.replies = this.scroll.createDiv('gvkit-director-replies');
 		this.replies.hidden = true;
+		if (role === 'current') {
+			const nav = tools.createDiv({ cls: 'gvkit-arrange-note-nav', attr: { role: 'group', 'aria-label': '附注搜索结果' } });
+			nav.hidden = true;
+			this.date.before(nav);
+			const counter = nav.createSpan({ attr: { 'aria-live': 'polite' } });
+			this.noteSearch = new ArrangeNoteSearch(this.body.editor, this.replies, counter);
+			for (const [step, label, icon] of [[-1, '上一个匹配项', 'chevron-up'], [1, '下一个匹配项', 'chevron-down']] as const) {
+				iconButton(nav, label, icon, () => this.noteSearch?.move(step))
+					.addEventListener('pointerdown', event => event.preventDefault());
+			}
+		}
 		this.children = this.scroll.createDiv('gvkit-arrange-children');
 		this.scroll.onclick = event => {
 			if (event.target === this.scroll && !window.getSelection()?.toString()) this.body.focus();
@@ -284,6 +292,7 @@ class DetailPane {
 
 	private createBody(item: ArrangeItem): ArrangeBodyEditor {
 		return new ArrangeBodyEditor(this.preview, paneNote(item).owner, this.host.store.state.bodyPlaceholder, this.host.app, item.path, this.host.component, () => {
+			this.noteSearch?.bodyChanged();
 			if (this.restoring) return;
 			this.error.hidden = true; this.scheduleSave();
 		}, () => { if (!this.restoring) this.host.fitCaret(); }, () => this.syncStyleTools('body'), this.host.openItemLink);
@@ -353,8 +362,10 @@ class DetailPane {
 			this.replies.empty(); this.replies.hidden = !feedback;
 			if (feedback) {
 				const block = this.replies.createDiv();
-				void MarkdownRenderer.render(this.host.app, feedback, block, item.path, this.host.component);
-			}
+				void MarkdownRenderer.render(this.host.app, feedback, block, item.path, this.host.component).then(() => {
+					if (!this.destroyed && block.parentElement === this.replies) this.noteSearch?.repliesChanged();
+				});
+			} else this.noteSearch?.repliesChanged();
 		}
 		const latest = noteBase(item);
 		if (latest.gvid === this.base.gvid && latest.occurrenceId === this.base.occurrenceId && latest.repeatInstance === this.base.repeatInstance) {
@@ -1794,7 +1805,11 @@ export class ArrangeView extends ItemView {
 			const item = this.store.items.find(candidate => candidate.id === pane.itemId);
 			if (item) pane.refresh(item);
 		}
+		this.syncNoteSearch();
 		this.pruneMulti();this.syncMulti();
+	}
+	private syncNoteSearch(): void {
+		if (!this.choosingParent) this.currentPane?.noteSearch?.setQuery(this.searchOpen ? this.searchInput.value.trim().toLowerCase() : '');
 	}
 	private paintWakeLog(block = this.list.createDiv('gvkit-wakes')): void {
 		block.empty();
@@ -2781,6 +2796,7 @@ export class ArrangeView extends ItemView {
 		this.detail.toggleClass('is-full', this.full);
 		this.applyDetailPaneRatio();
 		if (!this.detail.hidden) for (const pane of opened) pane.revealLatestChild();
+		this.syncNoteSearch();
 		this.updateComposer();
 		this.syncDetailHistory?.(typeof historyIndex === 'number' ? historyIndex : undefined);
 		return true;

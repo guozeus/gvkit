@@ -777,3 +777,7 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-world header button { background:transparent; color:var(--text-muted); }
 .is-mobile .gvkit-world button { min-height:40px; }
 .is-mobile .gvkit-world-entry.clickable-icon { width:30px; min-height:32px; }
+
+.gvkit-arrange-note-nav:not([hidden]) { display: flex; flex: none; align-items: center; margin-inline: 4px 8px; font-size: var(--font-ui-small); font-variant-numeric: tabular-nums; }
+.gvkit-arrange .gvkit-arrange-note-hit { border-radius: 2px; background: #ffdc754d; }
+.gvkit-arrange .gvkit-arrange-note-hit.is-current-hit { background: #ffbd38; color: #231800; outline: 1px solid #ac6500; }
