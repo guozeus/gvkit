@@ -24,7 +24,7 @@ export class Scope {
 }
 export class Modal {
  constructor() { this.contentEl=document.createElement('div'); }
- setTitle() {} open() { window.lastModal=this;document.body.append(this.contentEl); if(this.contentEl.classList.contains('gvkit-arrange-date-menu')) window.dateMenus=(window.dateMenus??0)+1; } close() { this.contentEl.remove(); this.onClose?.(); }
+ setTitle(title) { this.title=title; } open() { window.lastModal=this;document.body.append(this.contentEl); if(this.contentEl.classList.contains('gvkit-arrange-date-menu')) window.dateMenus=(window.dateMenus??0)+1; } close() { this.contentEl.remove(); this.onClose?.(); }
 }
 export class Menu {
  constructor(){this.entries=[];}
@@ -400,15 +400,85 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 				}
 				return { status: 200, json: { blocked, controller: bound ? session : undefined, members: roster.map(m => ({...m})), models, revision, binding: signature, busy: false, messages: data.item === parent ? [...messages] : [] } };
 			};
+			const modal = () => (window as any).lastModal.contentEl;
+			const bot = () => view.currentPane.actions.querySelector('.gvkit-delegation');
+			const pointer = (target: any, name: string, options: object = {}) => {
+				const event = new window.PointerEvent(name, { bubbles: true, cancelable: true, pointerId: 4,
+					button: 0, pointerType: desktop ? 'mouse' : 'touch', isPrimary: true, ...options });
+				target.dispatchEvent(event);
+				return event;
+			};
+			const releaseHold = (target: any) => {
+				assert.equal(target.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })),false);
+				pointer(target,'pointerup');
+				target.click();
+				assert.equal(view.busy,false);
+			};
+			const hold = async (target = bot()) => {
+				const start = calls.length;
+				pointer(target,'pointerdown');
+				await new Promise(resolve => setTimeout(resolve,1050));
+				assert.ok(view.picker);
+				releaseHold(target);
+				await wait(() => find('控制台会话链接',modal()));
+				assert.equal(view.picker.title,'选择执行会话');
+				assert.deepEqual(calls.slice(start).map(c => c.method),['execution']);
+			};
+			const short = async () => {
+				const target = bot();
+				pointer(target,'pointerdown'); pointer(target,'pointerup'); target.click();
+				await wait(() => !view.busy);
+				assert.ok(!view.picker);
+			};
+			const repeated = await store.create('周期',null,'2026-12-29',undefined,{unit:'day',interval:1,anchor:'2026-12-29'});
+			await view.select(repeated);
+			const instance = store.items.find((i:any) => i.id===repeated).repeatInstance;
+			assert.ok(instance);
+			const target = bot();
+			for (const cancel of ['pointermove','pointercancel','pointerleave','dragstart','scroll','lostpointercapture','pointerdown']) {
+				pointer(target,'pointerdown');
+				pointer(target,cancel,{ clientX: 38, isPrimary: cancel !== 'pointerdown', pointerId: cancel==='pointerdown' ? 5 : 4 });
+				pointer(target,'pointerup'); target.click();
+				assert.equal(view.busy,false,cancel);
+			}
+			pointer(view.assignButton,'pointerdown');
+			pointer(view.assignButton,'pointerup');
+			assert.equal(calls.length,0);
+			await hold();
+			assert.equal(calls[0].data.item,repeated);
+			assert.equal(calls[0].data.instance,instance);
+			view.picker.close();
+			assert.ok(!view.talk && !view.picker);
+			assert.equal(calls.length,1);
+			await short();
+			assert.equal(store.items.find((i:any) => i.id===repeated).aiDelegated,true);
+			await short();
+			assert.ok(!store.items.find((i:any) => i.id===repeated).aiDelegated);
+			assert.equal(calls.length,1);
 			await view.select(parent);
 			const pane = view.currentPane;
 			pane.body.value = 'note0';
 			await pane.save();
 			view.input.value = 'draft0';
 			pane.scroll.scrollTop = 44;
+			bound = false;
+			await hold();
+			click('按项目选择', modal());
+			await wait(() => modal().querySelector('.gvkit-talk-list button'));
+			modal().querySelector('.gvkit-talk-list button').click();
+			await wait(() => modal().querySelector('.gvkit-talk-list button'));
+			modal().querySelector('.gvkit-talk-list button').click();
+			click('只关联，不发送', modal());
+			await wait(() => !view.picker);
+			assert.equal(calls.at(-1).data.url, session.url);
+			assert.equal(calls.at(-1).data.item,parent);
+			assert.equal(calls.at(-1).data.executionOnly,true);
+			assert.ok(bound && !view.talk && !store.items.find((i:any) => i.id===parent).aiDelegated);
+			assert.equal(view.input.value,'draft0');
+			assert.equal(pane.body.value,'note0');
+			assert.ok(calls.every(c => ['execution','projects','sessions','bind'].includes(c.method)));
 			click('事项讨论', view.currentPane.root);
 			assert.equal(view.talk.itemId, view.selected);
-			const modal = () => (window as any).lastModal.contentEl;
 			await wait(() => !find('发送讨论').disabled);
 			assert.match(savedKey, /^gva_[0-9a-f]{64}$/);
 			const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(savedKey))),
@@ -440,33 +510,35 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(find('1号讨论者').value, 'second');
 			click('移除2号讨论者');
 			await wait(() => !find('2号讨论者'));
-			click('关联会话');
-			click('按项目选择', modal());
-			await wait(() => modal().querySelector('.gvkit-talk-list button'));
-			modal().querySelector('.gvkit-talk-list button').click();
-			await wait(() => modal().querySelector('.gvkit-talk-list button'));
-			modal().querySelector('.gvkit-talk-list button').click();
-			click('只关联，不发送', modal());
-			await wait(() => !find('发送讨论').disabled);
-			assert.equal(calls.at(-1).data.url, session.url);
-			assert.equal(calls.filter(c => c.method === 'send').length, 0);
+			assert.equal(find('关联会话'),null);
+			assert.equal(root.querySelector('.gvkit-talk-sessions button'),null);
+			assert.equal(root.querySelector('.gvkit-talk-sessions a')?.getAttribute('href'),session.url);
 			bound = false;
 			blocked = true;
 			await view.talk.refresh();
-			click('原主控待核实');
+			assert.equal(find('原主控待核实'),null);
+			assert.match(root.querySelector('.gvkit-talk-sessions')!.textContent!,/长按交办图标/);
+			click('整理与交办');
+			(window as any).menus.at(-1).entries.find((entry:any) => entry.title.includes('按此交办')).click();
+			assert.ok(!view.picker && !view.talk.dialog);
+			assert.equal(calls.filter(c => c.method === 'send').length,0);
+			click('返回事项');
+			await hold();
 			assert.ok(modal().textContent.includes('重新拟稿'));
 			click('解除关联', modal());
-			await wait(() => !find('原主控待核实'));
+			await wait(() => !view.picker);
 			assert.ok(!bound && !blocked);
 			assert.equal(calls.at(-1).data.binding, 'absent');
 			assert.equal(calls.at(-1).data.fresh, true);
-			click('关联会话');
+			await hold();
 			find('控制台会话链接',modal()).value = session.url;
 			click('只关联，不发送',modal());
-			await wait(() => !view.talk.binding);
+			await wait(() => !view.picker);
 			assert.equal(calls.filter(c => c.method === 'send').length, 0);
 			assert.ok(bound);
 			signature = 'absent';
+			click('事项讨论',view.currentPane.root);
+			await wait(() => !find('发送讨论').disabled);
 			const type = (text: string) => {
 				const field = find('讨论内容');
 				field.value = text;

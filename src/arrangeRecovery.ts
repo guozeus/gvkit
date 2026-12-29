@@ -84,7 +84,8 @@ export class ArrangeHistory {
     }
     return originals;
   }
-  async recover(file: TFile, damaged: string, select: SelectOriginal): Promise<string> {
+  async recover(file: TFile, damaged: string, select: SelectOriginal,
+    apply = (restored: string) => repairOriginal(this.app, file, damaged, restored)): Promise<string> {
     const path = file.path;
     let attempt = this.attempts.get(path);
     if (!attempt || attempt.damaged !== damaged) {
@@ -101,7 +102,7 @@ export class ArrangeHistory {
     }
     await attempt.local;
     const candidate = select([...attempt.sources]);
-    if (candidate !== null) return repairOriginal(this.app, file, damaged, candidate);
+    if (candidate !== null) return apply(candidate);
     let sync: HostSync | undefined;
     try { sync = this.plugin('sync') as HostSync | undefined; } catch { /* capability unavailable */ }
     if (sync?.ready && !sync.pause && sync.server?.isConnected?.() === true && !sync.gettingServer
@@ -110,7 +111,7 @@ export class ArrangeHistory {
         if (!sources || this.attempts.get(path) !== current || file.path !== path) return;
         for (const raw of sources) current.sources.add(raw);
         const original = select([...current.sources]);
-        if (original !== null) await repairOriginal(this.app, file, damaged, original);
+        if (original !== null) await apply(original);
       }).catch(() => { /* offline, unsupported, incomplete: preserve the current original */ })
         .finally(() => { current.remote = undefined; current.remoteAfter = Date.now() + HISTORY_RETRY_MS; });
     }

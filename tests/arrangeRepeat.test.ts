@@ -1,3 +1,4 @@
+import { MemoryStorage } from './helpers/arrangeV2Fixture.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
@@ -55,12 +56,13 @@ test('repeat schedules and atomic per-occurrence Markdown completion, rewards, u
   assert.throws(()=>nextRepeatDate('9999-12-31',yearly),/没有可用/);
   assert.throws(()=>nextRepeatDate('2026-01-31',repeatRule({...monthly,interval:Number.MAX_SAFE_INTEGER})),/没有可用/);
   const entries=new Map<string,any>(),queues=new Map<string,Promise<unknown>>();let fail=false;
-  for(const path of ['安排/待执行','安排/已完成','安排/历史','settings/gvkit']) {entries.set(path,new TFolder());await mkdir(join(root,path),{recursive:true});}
+  for(const path of ['安排/待执行','安排/已完成','安排/历史','settings/gvkit','settings/gvkit/arrange-v2','settings/gvkit/arrange-v2/ops']) {entries.set(path,new TFolder());await mkdir(join(root,path),{recursive:true});}
   const vault:any={getMarkdownFiles:()=>[...entries.values()].filter(x=>x instanceof TFile),getAbstractFileByPath:(p:string)=>entries.get(p)??null,
    read:(f:any)=>readFile(join(root,f.path),'utf8'),create:async(p:string,s:string)=>{await writeFile(join(root,p),s,{flag:'wx'});const f=new TFile(p);entries.set(p,f);return f;},
    process:(f:any,fn:any)=>{const next=(queues.get(f.path)??Promise.resolve()).then(async()=>{if(fail&&f.path.includes('待执行')){fail=false;throw Error('isolated failure');}const s=fn(await vault.read(f));await writeFile(join(root,f.path),s);return s;});queues.set(f.path,next.catch(()=>{}));return next;}};
   const app={vault,fileManager:{renameFile:async(f:any,path:string)=>{await rename(join(root,f.path),join(root,path));entries.delete(f.path);f.path=path;entries.set(path,f);}}};
-  const store=new ArrangeStore(app);await store.load();
+  (globalThis as any).window={localStorage:new MemoryStorage()};
+  const store=new ArrangeStore(app);await store.initialize();
   const id=await store.create('每日整理',null,'2026-11-12');await store.setReward(id,3);await store.togglePin(id);
   await store.setRepeat(id,{unit:'day',interval:1,anchor:'2026-11-12'},'2026-11-12');
   const order=[...store.state.order];assert.deepEqual(store.facts().x,0);
@@ -158,7 +160,7 @@ test('repeat schedules and atomic per-occurrence Markdown completion, rewards, u
   await final.setDailyGoal(daily);assert.equal(final.items.find((x:any)=>x.id===daily).date,'2026-11-13','choosing today completed goal does not rewind its next period');
   const originalOrder=[...final.state.order];
   t.mock.timers.setTime(Date.parse('2026-11-12T16:00:00Z'));
-  const tomorrow=new ArrangeStore(app);await tomorrow.load();assert.equal(tomorrow.facts().day,'2026-11-13');
+  const tomorrow=new ArrangeStore(app);await tomorrow.enter('view_open');assert.equal(tomorrow.facts().day,'2026-11-13');
   assert.equal(tomorrow.facts().x,0);assert.ok(tomorrow.facts().remaining>=1);
   assert.equal(tomorrow.items.find((x:any)=>x.id===daily).date,'2026-11-13');
   assert.equal(tomorrow.state.dailyGoal,null,'a completed repeating goal does not return as yesterday unfinished');
@@ -185,5 +187,5 @@ test('repeat schedules and atomic per-occurrence Markdown completion, rewards, u
    }
    await store.load();
   });
- } finally {await rm(root,{recursive:true,force:true});}
+ } finally {delete (globalThis as any).window;await rm(root,{recursive:true,force:true});}
 });

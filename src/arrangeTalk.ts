@@ -4,8 +4,8 @@ import MarkdownIt from 'markdown-it';
 import { canAssignChild, delegationNote, type ArrangeItem } from './arrangeCore';
 import { noteBase, type ArrangeStore } from './arrangeStore';
 import { recoveryButton, renderMembers } from './arrangeMembers';
-import { type Change, consoleLink, localDraft, talkIdentity, talkLink, talkRequest, TalkError,
-	type FileTalkSource, type Mention, type TalkDraft, type TalkMessage, type TalkMode, type Outgoing, type Snapshot, type TalkSession } from './arrangeTalkClient';
+import { type Change, consoleLink, sessionName, localDraft, talkIdentity, talkLink, talkRequest, TalkError,
+	type FileTalkSource, type Mention, type TalkDraft, type TalkMessage, type TalkMode, type Outgoing, type Snapshot } from './arrangeTalkClient';
 
 const markdown = new MarkdownIt({ html: false, breaks: true }).disable('image');
 markdown.validateLink = (href: string) => /^https?:\/\//i.test(href);
@@ -29,9 +29,7 @@ function link(root: HTMLElement, name: string, url: string) {
 	const href = consoleLink(url);
 	if (href) root.createEl('a', { text: name, attr: { href, target: '_blank', rel: 'noopener noreferrer' } });
 }
-function sessionName(s: TalkSession) {
-	return [s.title, s.model, s.effort].filter(Boolean).join(' · ');
-}
+const blockedHint = '原主控待核实，请长按交办图标 1 秒选择执行会话，再重新拟稿。';
 function randomAttempt() {
 	return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -64,13 +62,11 @@ export class ArrangeTalk {
 	private restored = false;
 	private closed = false;
 	private reading = false;
-	private binding = false;
 	private queued = new Set<string>();
 	private outbox = Promise.resolve();
 	private get sending() { return this.queued.size > 0; }
 	private loading = false;
 	private revision = 0;
-	private selection = 0;
 	private timer?: number;
 	private error = '';
 	private auth = false;
@@ -90,7 +86,6 @@ export class ArrangeTalk {
 		button(top, file ? '返回文件' : '返回事项', close, 'arrow-left');
 		this.heading = top.createEl('strong', { text: file ? file.name() : this.current()!.title });
 		button(top, '刷新讨论', () => void this.refresh(true), 'refresh-cw');
-		if (!file) button(top, '关联会话', () => this.connections(), 'link');
 		this.members = this.root.createDiv('gvkit-talk-members');
 		this.sessions = this.root.createDiv('gvkit-talk-sessions');
 		this.log = this.root.createDiv('gvkit-talk-log');
@@ -188,11 +183,10 @@ export class ArrangeTalk {
 	}
 
 	private feedback() {
-		this.submit.disabled = !this.snapshot || this.changing || this.binding || this.reading || this.auth;
-		this.members.inert = this.changing || this.sending || this.binding || this.auth;
+		this.submit.disabled = !this.snapshot || this.changing || this.reading || this.auth;
+		this.members.inert = this.changing || this.sending || this.auth;
 		this.status.empty();
-		this.status.textContent = this.error || (this.reading ? '正在读取图片…' : this.binding ? '正在关联…'
-			: this.changing ? '正在更新…' : this.sending ? '正在发送…' : this.snapshot?.notice || (this.snapshot?.busy ? '正在回复…' : ''));
+		this.status.textContent = this.error || (this.reading ? '正在读取图片…' : this.changing ? '正在更新…' : this.sending ? '正在发送…' : this.snapshot?.notice || (this.snapshot?.busy ? '正在回复…' : ''));
 		if (this.error) {
 			button(this.status, '刷新', () => void this.refresh(true));
 			if (this.auth && (this.snapshot || this.checks >= 12)) recoveryButton(this.app, this.status, () => void this.refresh(true));
@@ -203,7 +197,7 @@ export class ArrangeTalk {
 		}
 	}
 	private async change(method: 'members' | 'stop', change: Change | { attempt: string }) {
-		if (this.closed || this.changing || this.sending || this.binding) return;
+		if (this.closed || this.changing || this.sending) return;
 		this.changing = true;
 		this.revision++;
 		this.feedback();
@@ -234,7 +228,7 @@ export class ArrangeTalk {
 	}
 	private schedule() {
 		window.clearTimeout(this.timer);
-		if (this.closed || this.binding || this.sending || this.changing) return;
+		if (this.closed || this.sending || this.changing) return;
 		if (this.auth || !this.snapshot) {
 			this.timer = window.setTimeout(() => void this.refresh(), this.checks < 12 ? 2100 : 30000);
 		} else {
@@ -243,7 +237,7 @@ export class ArrangeTalk {
 		}
 	}
 	async refresh(manual = false) {
-		if (this.closed || !this.restored || this.binding || this.changing || this.loading || this.sending) return;
+		if (this.closed || !this.restored || this.changing || this.loading || this.sending) return;
 		if (!manual && this.root.ownerDocument.hidden && this.snapshot) { this.schedule(); return; }
 		const revision = this.revision;
 		this.loading = true;
@@ -265,7 +259,7 @@ export class ArrangeTalk {
 		const { mention } = this.draft;
 		if (mention && !this.available(mention)) { new Notice('被点名的讨论者已变化，请重新选择或移除点名'); return; }
 		this.mentions.hide();
-		if (mode === 'assign' && this.snapshot?.blocked) { this.connections(); return; }
+		if (mode === 'assign' && this.snapshot?.blocked) { new Notice(blockedHint); return; }
 		const { text, images, quote } = this.draft;
 		if (mode === 'chat' && !text.trim() && !images.length) { this.input.focus(); return; }
 		const defaults = { chat: '', organize: '整理已确认的内容，排除否决的草案。', document: '只整理为 Markdown 文档，不开发。',
@@ -349,10 +343,13 @@ export class ArrangeTalk {
 		this.sessions.empty();
 		for (const [label, s] of [['主控', data.controller], ['承办', data.worker]] as const) {
 			if (!s || (label === '承办' && s.targetId === data.controller?.targetId)) continue;
-			const el = button(this.sessions, label + ' · ' + sessionName(s), () => this.connections());
+			const name = label + ' · ' + sessionName(s);
+			const href = consoleLink(s.url);
+			const el = href ? this.sessions.createEl('a', { text: name, attr: { href, target: '_blank', rel: 'noopener noreferrer' } })
+				: this.sessions.createSpan({ text: name });
 			el.title = [s.project, s.targetId, s.threadId].filter(Boolean).join('\n');
 		}
-		if (data.blocked) button(this.sessions, '原主控待核实', () => this.connections());
+		if (data.blocked) this.sessions.createSpan({ text: blockedHint });
 		const pending = this.draft.pending.filter(p => !data.messages.some(m => m.attempt === p.attempt));
 		if (pending.length !== this.draft.pending.length) { this.draft.pending = pending; this.persist(); }
 		const keep = new Set(data.messages.map(m => m.id));
@@ -519,7 +516,7 @@ export class ArrangeTalk {
 		const group = Boolean(source.round && source.seat && source.binding && source.binding === this.snapshot?.binding);
 		if (assigning && (!item || this.snapshot?.blocked || (source.round ? !group : !target) || item.completedAt || item.occurrenceOf || item.aiHeld || item.aiPaused || item.pausedBy
 			|| !source.proposal?.assignment || source.proposal.done || source.role !== 'assistant')) {
-			new Notice('请先核对当前事项与主控，再拟交办'); return;
+			new Notice(this.snapshot?.blocked ? blockedHint : '请先核对当前事项与主控，再拟交办'); return;
 		}
 		const title = supplement ? '创建并交办子项' : labels[dest];
 		if (assigning && this.store.items.some(i => i.assignmentSource && i.assignmentSource.item === (item?.occurrenceOf ?? item?.id)
@@ -567,7 +564,7 @@ export class ArrangeTalk {
 							|| !proposal || proposal.done
 							|| proposal.assignment !== source.proposal?.assignment) {
 							this.show(latest);
-							throw Error('会话或交办内容已变化，请重新核对');
+							throw Error(latest.blocked ? blockedHint : '会话或交办内容已变化，请重新核对');
 						}
 					}
 					const ok = await this.commit(async () => {
@@ -604,77 +601,5 @@ export class ArrangeTalk {
 		});
 		confirm.addClass('mod-cta');
 		dialog.open();
-	}
-
-	private connections() {
-		if (this.closed || this.binding) return;
-		const dialog = this.modal('关联会话');
-		const root = dialog.contentEl;
-		const show = (label: string, s?: TalkSession) => {
-			if (!s) return;
-			const detail = root.createEl('details');
-			detail.createEl('summary', { text: label + ' · ' + sessionName(s) });
-			detail.createDiv({ text: [s.project, s.targetId, s.threadId].filter(Boolean).join('\n') });
-			link(detail, '打开会话', s.url);
-		};
-		const snapshot = this.snapshot;
-		if (snapshot?.blocked) root.createDiv({ text: '原主控无法核实。解除关联或改绑后请重新拟稿，进行中的工作不变。' });
-		show('主控', snapshot?.controller);
-		if (snapshot?.worker?.targetId !== snapshot?.controller?.targetId) show('承办', snapshot?.worker);
-		for (const old of snapshot?.history ?? []) show('原会话', old);
-		if (snapshot && !this.auth) {
-			const url = root.createEl('input', { attr: { placeholder: '粘贴控制台会话链接', 'aria-label': '控制台会话链接' } });
-			const chosen = root.createDiv();
-			url.oninput = () => chosen.empty();
-			const picks = root.createDiv('gvkit-talk-options');
-			const list = root.createDiv('gvkit-talk-list');
-			const choose = async (project?: string) => {
-				const selection = ++this.selection;
-				list.textContent = '正在加载…';
-				try {
-					const results: { items: (TalkSession | { project: string; title: string })[] } = project === undefined
-						? await talkRequest<{items: {project: string; title: string}[]}>(this.app, this.identity, 'projects')
-						: await talkRequest<{items: TalkSession[]}>(this.app, this.identity, 'sessions', { project });
-					if (selection !== this.selection) return;
-					list.empty();
-					for (const entry of results.items) {
-						if ('targetId' in entry) {
-							button(list, [sessionName(entry), entry.project, entry.targetId, entry.threadId].filter(Boolean).join('\n'),
-								() => { url.value = entry.url; list.empty(); chosen.textContent = sessionName(entry) + ' · ' + entry.targetId; });
-						} else button(list, entry.title + ' · ' + entry.project, () => void choose(entry.project));
-					}
-					if (!results.items.length) list.textContent = '暂无可选项';
-				} catch (e) { list.textContent = e instanceof TalkError ? e.message : '加载出错，请重试'; }
-			};
-			button(picks, '按项目选择', () => void choose());
-			button(picks, '只关联，不发送', () => {
-				const value = consoleLink(url.value.trim());
-				if (!value) { new Notice('请填写控制台会话链接'); return; }
-				void this.bind(dialog, { url: value }, snapshot.binding);
-			}).addClass('mod-cta');
-			if (snapshot.controller || snapshot.blocked) button(picks, '解除关联', () => void this.bind(dialog, { fresh: true }, snapshot.binding));
-		}
-		dialog.open();
-	}
-	private async bind(dialog: Modal, data: { url: string } | { fresh: true }, binding: string) {
-		if (this.closed || this.binding || !this.restored) return;
-		if (this.sending || this.changing) { new Notice('正在发送，请稍候'); return; }
-		this.binding = true;
-		this.revision++;
-		dialog.close();
-		this.feedback();
-		try {
-			const result = await talkRequest(this.app, this.identity, 'bind', { ...data, binding });
-			if (!this.closed) {
-				this.show(result);
-				new Notice('fresh' in data ? '已解除关联，讨论保留' : '已关联，未发送消息');
-			}
-		} catch (error) {
-			if (!this.closed) { this.snapshot = undefined; this.problem(error); }
-		} finally {
-			this.binding = false;
-			this.feedback();
-			this.schedule();
-		}
 	}
 }

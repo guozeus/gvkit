@@ -3,10 +3,11 @@ import { ArrangeHistory, repairOriginal } from './arrangeRecovery';
 import { SHEET_COLOR_FILE, sheetColor, type SheetColor } from './sheetColor';
 import { clone, validSetting, V2_ACTIVATION, V2_ROOT, type OrderIntent } from './arrangeV2';
 import { nextRepeatDate, repeatRule, sameRepeatCadence, validDate, type RepeatRule, type RepeatCompletion } from './arrangeRepeat';
+import { pendingSlot, replayedHistory, type PendingSlot } from './arrangeRepeatReplay';
 import { rewardRecord, rewardValue, type RewardRecord } from './arrangeRewards';
 import { App, getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder } from 'obsidian';
 import { createGvid, isUuidV7 } from './fileIdCore';
-import { ArrangeTrace, configFingerprint } from './arrangeTrace';
+import { ArrangeTrace, configFingerprint, type ArrangeTraceDetail } from './arrangeTrace';
 import { readOverview } from './directorStatus';
 import { canAssignChild, delegationNote, ARRANGE_ACTIONS, ARRANGE_BREATHE_SETTINGS, ARRANGE_FREE_SIZES, ARRANGE_NUMBER_SETTINGS, COMPLETION_SOUNDS, DATE_HINT_COLORS, dayKey, defaultArrangeState, moveInOrder, pendingOrder, reminderTopInOrder, SUBMIT_BLUE_COLORS, todayFacts, topInOrder, validParent, type ArrangeItem, type ArrangeState } from './arrangeCore';
 import { mergeNoteText, type NoteBase, type NoteText } from './arrangeNote';
@@ -67,6 +68,8 @@ function withSheetPublication(source: string, id: string, url: string, noteInden
 	if (check.body !== body || !sameValue(check.fields, { ...fields, dingtalk_sheet: value })) throw Error(invalid);
 	return next;
 }
+
+class DuplicateCompletion extends Error {}
 
 export class ArrangeConfigError extends Error {
 	constructor(readonly fingerprint: string, readonly cause: unknown) {
@@ -151,7 +154,7 @@ export class ArrangeStore {
 	readonly isolatedItems = new Map<string, string>();
 	private uncertainParents = new Set<string>();
 	private uncertainIds = new Set<string>();
-	private links = new Map<string, { id: string; parent: string | null }>();
+	private links = new Map<string, { id: string; parent: string | null; slot?: PendingSlot }>();
 	private unknownRelations = false;
 	private history: ArrangeHistory;
 	claimConfigNotice(fingerprint: string): boolean {
@@ -333,7 +336,7 @@ export class ArrangeStore {
 				throw Error('重复身份');
 			}
 			identities.set(id, path);
-			const link = { id, parent: typeof fields.parent === 'string' ? fields.parent : null };
+			const link = { id, parent: typeof fields.parent === 'string' ? fields.parent : null, slot: pendingSlot(fields) };
 			if (!sameValue(this.links.get(path), link)) { this.links.set(path, link); linksChanged = true; }
 		};
 		const rewards: (RewardRecord & { path: string })[] = [];
@@ -434,7 +437,8 @@ export class ArrangeStore {
 				if (id) this.uncertainIds.add(id);
 				if (parent) this.uncertainParents.add(parent);
 				if (!cached && !parsed && !parent) this.unknownRelations = true;
-				this.trace?.failure('v2.item.invalid', error, { stage: 'scan_item' });
+				this.trace?.failure('v2.item.invalid', error, { stage: 'scan_item', run: context.run, trigger: context.trigger,
+					itemFingerprint: configFingerprint(file.path).fingerprint, ...configFingerprint(raw || file.path) });
 			}
 		}
 		const healthy = items.filter(item => !this.isolatedItems.has(item.path) && !this.uncertainIds.has(item.id));
@@ -681,7 +685,10 @@ export class ArrangeStore {
 			this.validateItem(fields);
 			this.history.forget(file.path);
 			return raw;
-		} catch { /* only damaged items may read history */ }
+		} catch (error) {
+			if (!cached && error instanceof DuplicateCompletion) return this.recoverRepeat(file, raw, documentParts(raw).fields);
+			// Other damaged records may still have a recoverable identity.
+		}
 		// Confirm damaged cached bytes from disk before attempting any repair.
 		if (cached) return this.readItemSource(file);
 		const repairIdentity = (id: string): string | null => {
@@ -718,6 +725,54 @@ export class ArrangeStore {
 		});
 	}
 
+	private async recoverRepeat(file: TFile, raw: string, fields: Record<string, unknown>): Promise<string> {
+		const replay = replayedHistory(fields);
+		const detail = { itemFingerprint: configFingerprint(file.path).fingerprint, ...configFingerprint(raw),
+			occurrenceFingerprint: replay && configFingerprint(replay.occurrence).fingerprint,
+			kind: replay ? 'identical' : 'ambiguous', origin: 'unknown', copies: replay?.count, mtime: file.stat?.mtime };
+		this.trace?.record('v2.repeat.conflict', detail);
+		if (!replay) return raw;
+		this.validateItem(replay.unique);
+		const select = (date: string): string | null => {
+			const restored = replay.recover(raw, date);
+			if (!restored) return null;
+			const check = documentParts(restored);
+			if (check.body !== documentParts(raw).body || !sameValue(check.fields, {...replay.unique, date})) return null;
+			this.validateItem(check.fields);
+			return restored;
+		};
+		const apply = async (restored: string, origin: string): Promise<string> => {
+			const candidateFingerprint = configFingerprint(restored).fingerprint;
+			try {
+				const saved = await repairOriginal(this.app, file, raw, restored);
+				this.trace?.record(saved === restored ? 'v2.repeat.repair.ok' : 'v2.repeat.repair.mismatch',
+					{ ...detail, origin, candidateFingerprint, readbackFingerprint: configFingerprint(saved).fingerprint });
+				return saved;
+			} catch (error) {
+				this.trace?.failure('v2.repeat.repair.fail', error, { ...detail, origin, candidateFingerprint });
+				throw error;
+			}
+		};
+		const known = this.links.get(file.path);
+		if (known && known.id === fields.gvid && replay.matches(known.slot)) {
+			const restored = select(known.slot.date);
+			if (restored) return apply(restored, 'last_valid');
+		}
+		return this.history.recover(file, raw, sources => {
+			const dates = new Set<string>();
+			for (const source of sources) {
+				try {
+					const prior = documentParts(source).fields;
+					if (prior.gvkit_arrange !== true || prior.gvid !== fields.gvid) continue;
+					this.validateItem(prior);
+					const slot = pendingSlot(prior);
+					if (replay.matches(slot)) dates.add(slot.date);
+				} catch { /* A damaged version cannot establish a pending date. */ }
+			}
+			return dates.size === 1 ? select([...dates][0]!) : null;
+		}, restored => apply(restored, 'history'));
+	}
+
 	private validateItem(fields: Record<string, unknown>): void {
 		if (typeof fields.gvid !== 'string' || !fields.gvid) throw Error('事项身份缺失');
 		if (/^[0-9a-f]{8}-/i.test(fields.gvid) && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(fields.gvid)) throw Error('事项身份不完整');
@@ -730,7 +785,11 @@ export class ArrangeStore {
 			if (!Array.isArray(records)) throw Error('重复记录无效');
 			const ids = new Set<string>();
 			for (const value of records) {
-				if (!value || typeof value !== 'object' || typeof value.id !== 'string' || ids.has(value.id)
+				if (ids.has(value?.id)) {
+					if (key === 'repeat_history') throw new DuplicateCompletion('重复记录不完整');
+					throw Error('重复记录不完整');
+				}
+				if (!value || typeof value !== 'object' || typeof value.id !== 'string'
 					|| typeof value.completed_at !== 'string' || !Number.isFinite(Date.parse(value.completed_at))
 					|| typeof value.title !== 'string' || typeof value.body !== 'string'
 					|| (value.title_markup !== undefined && typeof value.title_markup !== 'string')
@@ -1072,8 +1131,13 @@ export class ArrangeStore {
 			this.state.rewardsEnabledAt = new Date().toISOString();
 			await this.saveState('complete_enable_rewards');
 		}
-		let changed = false;
-		await this.app.vault.process(this.file(item.id), source => {
+		let changed = false, candidate = '';
+		const target = this.file(item.id);
+		const detail: ArrangeTraceDetail = { origin: 'local', trigger: done ? 'complete' : 'undo',
+			itemFingerprint: configFingerprint(target.path).fingerprint,
+			occurrenceFingerprint: configFingerprint(item.occurrenceId ?? item.repeatInstance ?? '').fingerprint };
+		await this.app.vault.process(target, source => {
+			detail.sourceFingerprint = configFingerprint(source).fingerprint;
 			const {fields, body} = documentParts(source);
 			this.validateItem(fields);
 			if (fields.gvkit_arrange !== true || fields.gvid !== (item.occurrenceOf ?? item.id)) return source;
@@ -1120,13 +1184,24 @@ export class ArrangeStore {
 			const file=this.file(item.id), destination=`${fields.repeat_closed ? DONE : TODO}/${file.name}`;
 			if(destination!==file.path && this.app.vault.getAbstractFileByPath(destination)) throw Error('目标目录已有同名文件，事项未改动');
 			const next = markdown(fields,body);
+			candidate = next;
+			detail.candidateFingerprint = configFingerprint(next).fingerprint;
 			onWrite?.(source, next);
 			changed=true;
 			return next;
+		}).catch(error => {
+			this.trace?.failure('v2.repeat.write.fail', error, detail);
+			throw error;
 		});
 		if(changed) {
 			const file=this.file(item.id);
-			const fields=documentParts(await this.app.vault.read(file)).fields;
+			const saved = await this.app.vault.read(file).catch(error => {
+				this.trace?.failure('v2.repeat.readback.fail', error, detail);
+				throw error;
+			});
+			this.trace?.record(saved === candidate ? 'v2.repeat.write.ok' : 'v2.repeat.write.mismatch',
+				{ ...detail, readbackFingerprint: configFingerprint(saved).fingerprint });
+			const fields=documentParts(saved).fields;
 			const destination=`${fields.repeat_closed ? DONE : TODO}/${file.name}`;
 			if(file.path!==destination) await this.app.fileManager.renameFile(file,destination);
 		}

@@ -16,6 +16,9 @@ export interface TalkSession {
 	effort?: string;
 	threadId?: string;
 }
+export function sessionName(s: TalkSession) {
+	return [s.title, s.model, s.effort].filter(Boolean).join(' · ');
+}
 export interface Roster {
 	revision: number;
 	members: { id: number; profile: string }[];
@@ -65,14 +68,16 @@ export interface TalkMessage {
 	quote?: string[];
 	proposal?: { title?: string; note?: string; children?: string[]; assignment?: string; done?: boolean };
 }
-export interface Snapshot extends Roster {
+export interface ExecutionState {
 	binding: string;
 	blocked?: boolean;
-	active?: string;
-	messages: TalkMessage[];
 	controller?: TalkSession;
 	worker?: TalkSession;
 	history?: TalkSession[];
+}
+export interface Snapshot extends Roster, ExecutionState {
+	active?: string;
+	messages: TalkMessage[];
 	busy: boolean;
 	notice?: string;
 }
@@ -149,7 +154,7 @@ function device(app: App) {
 	return ready;
 }
 export async function talkRequest<T = Snapshot>(app: App, identity: TalkIdentity | undefined,
-	method: 'open' | 'send' | 'bind' | 'projects' | 'sessions' | 'members' | 'defaults' | 'stop', data: object = {}): Promise<T> {
+	method: 'execution' | 'open' | 'send' | 'bind' | 'projects' | 'sessions' | 'members' | 'defaults' | 'stop', data: object = {}): Promise<T> {
 	return request<T>(await device(app), method, { ...data, ...identity });
 }
 

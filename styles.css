@@ -605,6 +605,7 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-recent-review .internal-embed[src^="日志/基础日记/"][src$="#回顾"] .mod-header + div > [data-heading="回顾"] {
 	display: none;
 }
+.gvkit-arrange .gvkit-delegation { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .gvkit-arrange .gvkit-delegation[aria-pressed="true"] { background: #2563eb; color: #fff; border-radius: 6px; }
 .gvkit-director-replies { padding-inline: 12px; overflow-wrap: anywhere; user-select: text; }
 
@@ -670,7 +671,7 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 	display: flex; align-items: center; gap: 6px;
 }
 .gvkit-talk-sessions { flex-wrap: wrap; gap: 1px; }
-.gvkit-talk-bar strong, .gvkit-talk-sessions button, .gvkit-talk-tray button {
+.gvkit-talk-bar strong, .gvkit-talk-sessions a, .gvkit-talk-tray button {
 	overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0;
 }
 .gvkit-talk-bar strong { flex: 1; }
@@ -681,7 +682,7 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-talk button:is(:hover, :focus-visible):not(.mod-cta) { background: var(--background-modifier-hover); color: var(--text-normal); }
 .gvkit-talk button:active { opacity: .65; }
 .gvkit-talk-bar > button { flex: none; width: 36px; height: 36px; }
-.gvkit-talk .gvkit-talk-sessions button { display: block; text-align: left; height: 26px; }
+.gvkit-talk-sessions a { display: block; line-height: 26px; max-width: 100%; margin-right: 6px; }
 .gvkit-talk-log { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; padding: 10px 3px; user-select: text; -webkit-user-select: text; }
 .gvkit-talk-message, .gvkit-talk-pending { width: fit-content; max-width: 100%; padding: 8px; margin: 0 0 12px; border-radius: 14px; }
 .gvkit-talk-message.is-user, .gvkit-talk-pending {

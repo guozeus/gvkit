@@ -1,4 +1,5 @@
 import { ArrangeNoteSearch, searchRanges } from './arrangeNoteSearch';
+import { executionPicker, holdForExecution } from './arrangeExecution';
 import { ArrangeTalk } from './arrangeTalk';
 import { DirectorWeekly } from './directorWeekly';
 import { defaultMembers } from './arrangeMembers';
@@ -57,13 +58,14 @@ function delegationPaused(item: ArrangeItem) {
 	return (item.aiDelegated || item.aiInherited) && (item.aiPaused || item.aiHeld || item.pausedBy);
 }
 
-function delegationButton(parent: HTMLElement, item: ArrangeItem, click: (event: MouseEvent) => void) {
+function delegationButton(parent: HTMLElement, item: ArrangeItem, click: (event: MouseEvent) => void, choose: () => void) {
 	const paused = delegationPaused(item);
 	const label = paused ? '已暂停跟进' : item.aiDelegated ? '已交办 AI' : item.aiInherited ? '随上级交办' : '交办给 AI';
 	const button = iconButton(parent, label, paused ? 'circle-pause' : 'bot', click);
 	button.addClass('gvkit-delegation');
 	button.setAttribute('aria-pressed', String(Boolean(item.aiDelegated || item.aiInherited)));
 	button.title = item.aiDelegated || item.aiInherited ? label + ' · 点击取消交办' : label;
+	holdForExecution(button, choose);
 }
 
 function paintStyledTitle(label: HTMLElement, item: Pick<ArrangeItem, 'title' | 'titleMarkup'>, query = ''): void {
@@ -115,6 +117,7 @@ interface DetailPaneSnapshot {
 	actionsScroll: number;
 }
 interface DetailPaneHost {
+	chooseExecution: (item: ArrangeItem) => void;
 	delegate: (pane: DetailPane, item: ArrangeItem, event: MouseEvent) => void;
 	app: App;
 	component: Component;
@@ -412,7 +415,7 @@ class DetailPane {
 		if (!item) return;
 		const scroll = this.actions.scrollLeft;
 		this.actions.empty();
-		if (!item.occurrenceOf && !item.completedAt) delegationButton(this.actions, item, event => this.host.delegate(this, item, event));
+		if (!item.occurrenceOf && !item.completedAt) delegationButton(this.actions, item, event => this.host.delegate(this, item, event), () => this.host.chooseExecution(item));
 		iconButton(this.actions, '事项讨论', 'message-circle', () => this.host.talk(item.id)).title = '事项讨论';
 		for (const key of this.host.store.state.detailActions) {
 			if (key === 'parent' && !item.parent || key === 'top' && item.completedAt
@@ -798,6 +801,7 @@ export class ArrangeView extends ItemView {
 	private detailGrip!: HTMLElement;
 	private detailSplitter!: HTMLElement;
 	private talk?: ArrangeTalk;
+	private picker?: Modal;
 	private currentPane: DetailPane | null = null;
 	private parentPane: DetailPane | null = null;
 	private area!: HTMLElement;
@@ -1266,6 +1270,7 @@ export class ArrangeView extends ItemView {
 		}));
 	}
 	async onClose(): Promise<void> {
+		this.picker?.close();
 		this.closeTalk();
 		this.store.trace?.record('view.close');
 		if (this.preservingForUpdate) {
@@ -2127,7 +2132,7 @@ export class ArrangeView extends ItemView {
 		}
 		const actionArea = row.createDiv('gvkit-arrange-actions');
 		if (!item.occurrenceOf && !item.completedAt && delegationPaused(item))
-			delegationButton(actionArea, item, event => this.delegate(item, event));
+			delegationButton(actionArea, item, event => this.delegate(item, event), () => this.chooseExecution(item));
 		for (const key of this.store.state.rowActions) {
 			if (dailyGoal && key === 'top' || !this.actionAvailable(key, item)) continue;
 			const button = iconButton(actionArea, this.actionLabel(key, item, source !== 'main'), actions[key].icon, event =>
@@ -2469,6 +2474,11 @@ export class ArrangeView extends ItemView {
 		else if (key === 'copy') void this.copyItem(item, false, pane);
 		else if (key === 'archive') void this.archiveItem(item);
 	}
+	private chooseExecution(item: ArrangeItem) {
+		if (this.closed || this.picker) return;
+		this.picker = executionPicker(this.app, item, () => this.store.items.find(i => i.id === item.id),
+			() => { if (this.talk?.itemId === item.id) void this.talk.refresh(); }, () => { this.picker = undefined; });
+	}
 	private delegate(item: ArrangeItem, _event: MouseEvent, pane = this.paneForItem(item.id)): void {
 		const enable = !(item.aiDelegated || item.aiInherited);
 		const input = pane ? { title: pane.title.value, body: pane.body.value } : noteBase(item);
@@ -2728,6 +2738,7 @@ export class ArrangeView extends ItemView {
 			select: id => { void this.select(id); },
 			openItemLink: (id, message, instance) => this.openItemLink(id, message, instance),
 			talk: id => this.openTalk(id),
+			chooseExecution: item => this.chooseExecution(item),
 			delegate: (pane, item, event) => this.delegate(item, event, pane),
 			action: (pane, key, item, event) => this.action(key, item, event, 'main', pane),
 			menu: (pane, item, event) => this.itemMenu(item, event, pane),
