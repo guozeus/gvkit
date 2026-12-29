@@ -22,7 +22,8 @@ export function holdForExecution(button: HTMLButtonElement, open: () => void) {
 		const listeners = new AbortController();
 		const options = { capture: true, signal: listeners.signal };
 		const moved = (e: PointerEvent) => Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) > 9;
-		const end = () => { win.clearTimeout(timer); listeners.abort(); };
+		button.dataset.holding = 'true';
+		const end = () => { delete button.dataset.holding; win.clearTimeout(timer); listeners.abort(); };
 		const cancel = () => { consumed = true; end(); };
 		const hold = () => {
 			cancel();
@@ -42,11 +43,12 @@ export function holdForExecution(button: HTMLButtonElement, open: () => void) {
 		button.addEventListener('lostpointercapture', cancel, options);
 		button.addEventListener('pointerleave', cancel, options);
 		win.addEventListener('blur', cancel, options);
+		win.addEventListener('scroll', cancel, options);
 	});
 }
 
 export function executionPicker(app: App, item: ArrangeItem, current: () => ArrangeItem | undefined,
-	changed: () => void, closed: () => void) {
+	changed: (state: ExecutionState) => void, closed: () => void) {
 	const identity = talkIdentity(item);
 	const dialog = new Modal(app);
 	dialog.setTitle('选择执行会话');
@@ -132,9 +134,9 @@ export function executionPicker(app: App, item: ArrangeItem, current: () => Arra
 			picks.inert = url.readOnly = true;
 			list.textContent = '正在保存…';
 			try {
-				await talkRequest<ExecutionState>(app, identity, 'bind', { ...data, binding: state.binding, executionOnly: true });
+				const result = await talkRequest<ExecutionState>(app, identity, 'bind', { ...data, binding: state.binding, executionOnly: true });
 				if (!disposed) dialog.close();
-				changed();
+				changed(result);
 				new Notice('fresh' in data ? '已解除关联，讨论保留' : '已关联，未发送消息');
 			} catch (e) {
 				if (disposed) return;

@@ -5,7 +5,7 @@ import { canAssignChild, delegationNote, type ArrangeItem } from './arrangeCore'
 import { noteBase, type ArrangeStore } from './arrangeStore';
 import { recoveryButton, renderMembers } from './arrangeMembers';
 import { type Change, consoleLink, sessionName, localDraft, talkIdentity, talkLink, talkRequest, TalkError,
-	type FileTalkSource, type Mention, type TalkDraft, type TalkMessage, type TalkMode, type Outgoing, type Snapshot } from './arrangeTalkClient';
+	type ExecutionState, type FileTalkSource, type Mention, type TalkDraft, type TalkMessage, type TalkMode, type Outgoing, type Snapshot } from './arrangeTalkClient';
 
 const markdown = new MarkdownIt({ html: false, breaks: true }).disable('image');
 markdown.validateLink = (href: string) => /^https?:\/\//i.test(href);
@@ -330,16 +330,17 @@ export class ArrangeTalk {
 		}
 	}
 
-	private show(data: Snapshot) {
-		if (!Array.isArray(data.messages)) throw Error();
-		const follow = !this.snapshot || this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 64;
-		const changed = this.snapshot?.revision !== data.revision;
-		if (changed) this.paintMembers(data);
-		this.snapshot = data;
-		if (changed) this.mentions.rosterChanged();
-		this.checks = 0;
-		this.error = '';
-		this.auth = false;
+	executionChanged(item: ArrangeItem, state: ExecutionState) {
+		if (this.closed || !this.snapshot || JSON.stringify(this.identity) !== JSON.stringify(talkIdentity(item))) return;
+		this.revision++;
+		const { controller, worker, blocked, binding, history, notice } = state;
+		Object.assign(this.snapshot, { controller, worker, blocked, binding, history, notice });
+		this.paintExecution(state);
+		this.paintPending();
+		this.feedback();
+	}
+
+	private paintExecution(data: ExecutionState) {
 		this.sessions.empty();
 		for (const [label, s] of [['主控', data.controller], ['承办', data.worker]] as const) {
 			if (!s || (label === '承办' && s.targetId === data.controller?.targetId)) continue;
@@ -350,6 +351,19 @@ export class ArrangeTalk {
 			el.title = [s.project, s.targetId, s.threadId].filter(Boolean).join('\n');
 		}
 		if (data.blocked) this.sessions.createSpan({ text: blockedHint });
+	}
+
+	private show(data: Snapshot) {
+		if (!Array.isArray(data.messages)) throw Error();
+		const follow = !this.snapshot || this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 64;
+		const changed = this.snapshot?.revision !== data.revision;
+		if (changed) this.paintMembers(data);
+		this.snapshot = data;
+		if (changed) this.mentions.rosterChanged();
+		this.checks = 0;
+		this.error = '';
+		this.auth = false;
+		this.paintExecution(data);
 		const pending = this.draft.pending.filter(p => !data.messages.some(m => m.attempt === p.attempt));
 		if (pending.length !== this.draft.pending.length) { this.draft.pending = pending; this.persist(); }
 		const keep = new Set(data.messages.map(m => m.id));

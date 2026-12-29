@@ -1135,7 +1135,9 @@ export class ArrangeView extends ItemView {
 			if (this.timer !== null) window.clearTimeout(this.timer);
 			this.timer = window.setTimeout(() => {
 				this.timer = null;
-				if (this.busy) refresh(); else void this.reload('vault_change');
+				// An editor blur can save while the delegation button is still pressed.
+				if (this.busy || root.querySelector('.gvkit-delegation[data-holding]')) refresh();
+				else void this.reload('vault_change');
 			}, 180);
 		};
 		for (const name of ['create', 'modify', 'delete', 'rename'] as const) {
@@ -2477,7 +2479,7 @@ export class ArrangeView extends ItemView {
 	private chooseExecution(item: ArrangeItem) {
 		if (this.closed || this.picker) return;
 		this.picker = executionPicker(this.app, item, () => this.store.items.find(i => i.id === item.id),
-			() => { if (this.talk?.itemId === item.id) void this.talk.refresh(); }, () => { this.picker = undefined; });
+			state => this.talk?.executionChanged(item, state), () => { this.picker = undefined; });
 	}
 	private delegate(item: ArrangeItem, _event: MouseEvent, pane = this.paneForItem(item.id)): void {
 		const enable = !(item.aiDelegated || item.aiInherited);

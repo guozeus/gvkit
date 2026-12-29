@@ -381,6 +381,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 					bound = !data.fresh;
 					if (data.fresh) { signature = 'detached'; blocked = false; }
 				}
+				if (method === 'execution' || method === 'bind')
+					return {status: 200, json: {blocked, controller: bound ? session : undefined, binding: signature, history: []}};
 				if (method === 'defaults') {
 					if (data.action) assert.equal(data.revision,defaultRevision++);
 					if (data.action === 'add') defaults.push({id:2,profile:defaults[0]!.profile});
@@ -417,7 +419,9 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			const hold = async (target = bot()) => {
 				const start = calls.length;
 				pointer(target,'pointerdown');
-				await new Promise(resolve => setTimeout(resolve,1050));
+				await new Promise(resolve => setTimeout(resolve,800));
+				assert.ok(!view.picker);
+				await new Promise(resolve => setTimeout(resolve,250));
 				assert.ok(view.picker);
 				releaseHold(target);
 				await wait(() => find('控制台会话链接',modal()));
@@ -455,6 +459,25 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await short();
 			assert.ok(!store.items.find((i:any) => i.id===repeated).aiDelegated);
 			assert.equal(calls.length,1);
+			const cycle = store.items.find((i:any) => i.id===repeated);
+			const fixture = root.createDiv();
+			view.row(fixture,{ ...cycle, aiInherited:true, pausedBy:parent },'parent-children');
+			assert.equal(fixture.querySelector('input.is-ai-delegated')?.getAttribute('aria-description'),'已暂停跟进');
+			assert.ok(!view.assignButton.title.includes('长按 1 秒选择执行会话'));
+			const paused = fixture.querySelector('.gvkit-delegation');
+			assert.equal(paused?.getAttribute('aria-label'),'已暂停跟进');
+			await hold(paused);
+			view.picker.close();
+			fixture.remove();
+			view.currentPane.paintActions({...cycle, aiInherited:true});
+			assert.equal(bot().getAttribute('aria-label'),'随上级交办');
+			await hold();
+			cycle.repeatInstance = 'next';
+			find('控制台会话链接',modal()).value = session.url;
+			click('只关联，不发送',modal());
+			assert.ok(!view.picker);
+			cycle.repeatInstance = instance;
+			assert.deepEqual(calls.map(c => c.method),['execution','execution','execution']);
 			await view.select(parent);
 			const pane = view.currentPane;
 			pane.body.value = 'note0';
@@ -462,7 +485,11 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			view.input.value = 'draft0';
 			pane.scroll.scrollTop = 44;
 			bound = false;
-			await hold();
+			// Leaving the editor can publish its autosave while the pointer is still down.
+			const opening = hold();
+			const saved = files.get(store.items.find((i:any) => i.id===parent).path);
+			for (const notify of vaultEvents.get('modify') ?? []) notify(saved);
+			await opening;
 			click('按项目选择', modal());
 			await wait(() => modal().querySelector('.gvkit-talk-list button'));
 			modal().querySelector('.gvkit-talk-list button').click();
@@ -522,7 +549,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			(window as any).menus.at(-1).entries.find((entry:any) => entry.title.includes('按此交办')).click();
 			assert.ok(!view.picker && !view.talk.dialog);
 			assert.equal(calls.filter(c => c.method === 'send').length,0);
-			click('返回事项');
+			if (!desktop) click('返回事项');
+			const updates = calls.length;
 			await hold();
 			assert.ok(modal().textContent.includes('重新拟稿'));
 			click('解除关联', modal());
@@ -536,6 +564,12 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await wait(() => !view.picker);
 			assert.equal(calls.filter(c => c.method === 'send').length, 0);
 			assert.ok(bound);
+			assert.deepEqual(calls.slice(updates).map(c => c.method),['execution','bind','execution','bind']);
+			if (desktop) {
+				assert.equal(root.querySelector('.gvkit-talk-sessions a')?.getAttribute('href'),session.url);
+				assert.ok(!view.talk.snapshot.blocked);
+				click('返回事项');
+			}
 			signature = 'absent';
 			click('事项讨论',view.currentPane.root);
 			await wait(() => !find('发送讨论').disabled);
@@ -713,7 +747,8 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			for (const mode of ['organize', 'document', 'assign']) {
 				type('q-' + mode);
 				view.talk.send(mode);
-				await wait(() => !view.talk.sending);
+				// Lost send replies are followed by a separate receipt refresh.
+				await wait(() => !view.talk.sending && !view.talk.loading);
 			}
 			const requests = calls.filter(c => c.method === 'send').map(c => c.data);
 			assert.ok(calls.every(c => !('itemNote' in c.data) || (c.method === 'send' && c.data.mode === 'chat')));
@@ -730,6 +765,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			messages.push({ id: 'm3', role: 'assistant', text: 'P3', source: '', author: '2号 · Second', seat: 2, binding: signature, round: 'r3',
 				proposal: { assignment: owner + ' / draft' } });
 			await view.talk.refresh();
+			assert.equal(view.talk.snapshot.messages.at(-1).id,'m3');
 			const choices = root.querySelectorAll<HTMLButtonElement>('.gvkit-talk-options [aria-label="确认交办"]');
 			choices[choices.length - 1]!.click();
 			assert.match(modal().textContent, /2号 · Second/);

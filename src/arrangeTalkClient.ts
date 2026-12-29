@@ -74,12 +74,12 @@ export interface ExecutionState {
 	controller?: TalkSession;
 	worker?: TalkSession;
 	history?: TalkSession[];
+	notice?: string;
 }
 export interface Snapshot extends Roster, ExecutionState {
 	active?: string;
 	messages: TalkMessage[];
 	busy: boolean;
-	notice?: string;
 }
 export type TalkMode = 'chat' | 'organize' | 'assign' | 'document';
 export interface Entry {
