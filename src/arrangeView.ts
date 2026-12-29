@@ -2,6 +2,7 @@ import { ArrangeNoteSearch, searchRanges } from './arrangeNoteSearch';
 import { executionPicker, holdForExecution } from './arrangeExecution';
 import { ArrangeTalk } from './arrangeTalk';
 import { DirectorWeekly } from './directorWeekly';
+import { DirectorSpace } from './directorSpace';
 import { defaultMembers } from './arrangeMembers';
 import { syncDirectorSelection } from './syncStatus';
 import { STATUS_PATH, WAKE_PATH, SCHEDULE_PATH, checkLabel, readOverview, readWakeLog, newestWakeLog, recentWakes,
@@ -704,6 +705,7 @@ export class ArrangeView extends ItemView {
 	private directorHome = false;
 	private directorBar!: HTMLElement;
 	private weekly?: DirectorWeekly;
+	private space?: DirectorSpace;
 	private directorHealth!: HTMLElement;
 	private scheduleButton!: HTMLButtonElement;
 	private scheduleRequest: ScheduleRequest | null | undefined;
@@ -756,7 +758,9 @@ export class ArrangeView extends ItemView {
 	private readingDirector = false;
 	private async refreshDirector(): Promise<void> {
 		this.weekly?.show(this.isDirectorOpen);
+		this.space?.show(this.isDirectorOpen);
 		void this.weekly?.refresh();
+		void this.space?.refresh();
 		const token = ++this.snapshotRequest;
 		this.readingDirector = true;
 		const [data, backup] = await Promise.all([
@@ -1061,6 +1065,7 @@ export class ArrangeView extends ItemView {
 		setIcon(fallback, 'bot');
 		fallback.onclick = () => { void this.closeDirector(); };
 		this.weekly = new DirectorWeekly(this.app, this, root);
+		this.space = new DirectorSpace(this.app, this, root);
 		this.area = root.createDiv('gvkit-arrange-area');
 		this.list = this.area.createDiv('gvkit-arrange-list');
 		this.list.setAttribute('aria-label', '事项列表');
@@ -1713,6 +1718,7 @@ export class ArrangeView extends ItemView {
 		if (!this.headline || this.closed) return;
 		this.directorBar.hidden = !this.isDirectorOpen;
 		this.weekly?.show(this.isDirectorOpen);
+		this.space?.show(this.isDirectorOpen);
 		if (this.isDirectorOpen) this.paintSchedule();
 		syncDirectorSelection(this);
 		this.cancelReorder?.();
