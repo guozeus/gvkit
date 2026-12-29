@@ -65,6 +65,8 @@ for (const mobile of [true, false]) test(`header icon choices persist and keep m
 test('note hashes stay visible until heading text is entered', () => exerciseView(false, false, undefined, true));
 
 test('mobile note dismisses keyboard and saves without closing detail', () => exerciseView(false, false, 'dismiss'));
+test('iPad note dismisses keyboard alongside discussion', () => exerciseView(false, false, 'dismiss', false, false, true));
+test('desktop note blur saves without a mobile keyboard button', () => exerciseView(false, false, 'dismiss', false, true));
 
 for (const device of ['mobile','iPad','desktop']) test(`item discussion keeps receipts, drafts, extraction and grants separate (${device})`,
 	() => exerciseView(false, false, 'talk', false, device === 'desktop', device === 'iPad'));
@@ -821,19 +823,90 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			return;
 		}
 		if (headerMobile === 'dismiss') {
+			const style = window.document.createElement('style');
+			style.textContent = await readFile('styles.css', 'utf8');
+			window.document.head.append(style);
 			await view.select(parent);
 			const pane = view.currentPane;
 			const input = pane.body.editor.contentDOM;
-			pane.body.focus();
+			const button = root.querySelector<HTMLButtonElement>('[aria-label="收起键盘"]');
+			if (ipad) {
+				pane.root.querySelector('[aria-label="事项讨论"]').click();
+				assert.ok(view.area.classList.contains('has-talk'));
+				assert.equal(window.getComputedStyle(view.detail).visibility, 'visible');
+				assert.equal(window.getComputedStyle(view.input.parentElement).display, 'none');
+			}
+			const dismiss = () => {
+				assert.equal(window.document.activeElement, input);
+				if (desktop) {
+					assert.equal(button, null);
+					input.blur();
+					return;
+				}
+				assert.ok(button && root.contains(button));
+				assert.equal(button.dataset.icon, 'keyboard');
+				assert.equal(button.querySelector('span')?.dataset.icon, 'chevron-down');
+				// A programmatic click works even underneath a hidden toolbar.
+				for (let el: HTMLElement | null = button; el && el !== host; el = el.parentElement) {
+					assert.ok(!el.hidden, el.className);
+					const css = window.getComputedStyle(el);
+					assert.notEqual(css.display, 'none', el.className);
+					assert.notEqual(css.visibility, 'hidden', el.className);
+				}
+				const css = window.getComputedStyle(button);
+				assert.equal(css.width, '48px');
+				assert.equal(css.height, '48px');
+				if (!view.talk) {
+					assert.equal(button.parentElement, view.input.parentElement);
+					assert.equal(css.left, '0px');
+					assert.equal(window.getComputedStyle(view.input).paddingLeft, '48px');
+				}
+				assert.equal(button.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, cancelable: true })), false);
+				assert.equal(window.document.activeElement, input);
+				button.click();
+				assert.equal(window.getComputedStyle(button).display, 'none');
+			};
+			if (button) assert.equal(window.getComputedStyle(button).display, 'none');
+			pane.preview.click();
 			pane.body.value = '保留附注';
-			const button = root.querySelector<HTMLButtonElement>('[aria-label="收起键盘"]')!;
-			assert.equal(button.dispatchEvent(new window.PointerEvent('pointerdown', { cancelable: true })), false);
-			assert.equal(window.document.activeElement, input);
-			button.click();
+			dismiss();
 			assert.notEqual(window.document.activeElement, input);
-			for (let i = 0; i < 50 && !store.items.find((item: any) => item.id === parent).body; i++) await new Promise(resolve => setTimeout(resolve, 10));
-			assert.equal(store.items.find((item: any) => item.id === parent).body, '保留附注');
+			await pane.pendingSave;
+			const saved = () => store.items.find((item: any) => item.id === parent).body;
+			assert.equal(saved(), '保留附注');
 			assert.equal(view.currentPane, pane);
+			assert.equal(view.detail.hidden, false);
+			if (desktop) return;
+			if (ipad) {
+				root.querySelector<HTMLButtonElement>('[aria-label="返回事项"]')!.click();
+				assert.ok(!view.talk);
+			}
+			pane.title.focus();
+			assert.equal(window.getComputedStyle(button!).display, 'none');
+			view.input.focus();
+			view.input.value = '未提交草稿';
+			assert.equal(window.getComputedStyle(button!).display, 'none');
+			pane.body.focus();
+			pane.body.value = '待重试附注';
+			fail = true;
+			dismiss();
+			await pane.pendingSave;
+			assert.equal(saved(), '保留附注');
+			assert.equal(pane.body.value, '待重试附注');
+			assert.equal(pane.error.hidden, false);
+			assert.match(pane.error.textContent, /输入已保留，离开编辑区可重试/);
+			fail = false;
+			pane.body.focus();
+			dismiss();
+			await pane.pendingSave;
+			assert.equal(saved(), '待重试附注');
+			assert.equal(pane.error.hidden, true);
+			assert.equal(view.input.value, '未提交草稿');
+			assert.equal(view.currentPane, pane);
+			assert.equal(view.detail.hidden, false);
+			pane.body.focus();
+			await view.select(second);
+			assert.equal(window.getComputedStyle(button!).display, 'none');
 			return;
 		}
 		if (headerMobile === 'lift') {

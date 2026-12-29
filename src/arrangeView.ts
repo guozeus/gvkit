@@ -810,6 +810,7 @@ export class ArrangeView extends ItemView {
 	private parentPane: DetailPane | null = null;
 	private area!: HTMLElement;
 	private input!: HTMLTextAreaElement;
+	private dismissKeyboard?: HTMLButtonElement;
 	private createButton!: HTMLButtonElement;
 	private assignButton!: HTMLButtonElement;
 	private creating = false;
@@ -862,7 +863,7 @@ export class ArrangeView extends ItemView {
 				const bounds = scroll.getBoundingClientRect(), panel = this.detail.getBoundingClientRect();
 				const area = this.area.getBoundingClientRect(), viewport = win.visualViewport;
 				return { top: Math.max(bounds.top, panel.top, area.top, viewport?.offsetTop ?? 0),
-					bottom: Math.min(bounds.bottom, panel.bottom, area.bottom, this.input.getBoundingClientRect().top,
+					bottom: Math.min(bounds.bottom, panel.bottom, area.bottom, this.talk ? Infinity : this.input.getBoundingClientRect().top,
 						viewport ? viewport.offsetTop + viewport.height : win.innerHeight) };
 			};
 			let bounds = visibleBounds();
@@ -1092,7 +1093,13 @@ export class ArrangeView extends ItemView {
 			const dismiss = iconButton(composer, '收起键盘', 'keyboard', () => {
 				this.currentPane?.body.editor.contentDOM.blur();
 			});
+			this.dismissKeyboard = dismiss;
 			dismiss.addClass('gvkit-dismiss-keyboard');
+			dismiss.hidden = true;
+			this.registerDomEvent(this.detail, 'focusin', event => {
+				dismiss.hidden = event.target !== this.currentPane?.body.editor.contentDOM;
+			}, true);
+			this.registerDomEvent(this.detail, 'focusout', () => { dismiss.hidden = true; }, true);
 			setIcon(dismiss.createSpan(), 'chevron-down');
 			// Keep focus until click so the button stays under the finger.
 			dismiss.addEventListener('pointerdown', event => event.preventDefault());
@@ -2631,6 +2638,7 @@ export class ArrangeView extends ItemView {
 	}
 
 	private closeTalk() {
+		if (this.dismissKeyboard?.parentElement === this.detail) this.input.before(this.dismissKeyboard);
 		this.talk?.destroy();
 		this.talk = undefined;
 	}
@@ -2645,6 +2653,8 @@ export class ArrangeView extends ItemView {
 			}
 			return this.run(action);
 		}, focus);
+		// Tablet split view keeps the note editable but hides the entire composer.
+		if (Platform.isTablet && this.dismissKeyboard) this.detail.append(this.dismissKeyboard);
 	}
 	openItemLink(id: string, message?: string, instance?: string): void {
 		const target = this.store.items.find(item => message
@@ -2800,7 +2810,10 @@ export class ArrangeView extends ItemView {
 		}
 		if (Boolean(this.choosingParent) || !currentId || (this.currentPane?.itemId ?? null) !== currentId
 			|| (this.parentPane?.itemId ?? null) !== parentId) this.cancelResize?.();
-		if (this.currentPane && this.currentPane.itemId !== currentId) { this.currentPane.destroy(); this.currentPane = null; }
+		if (this.currentPane && this.currentPane.itemId !== currentId) {
+			if (this.dismissKeyboard) this.dismissKeyboard.hidden = true;
+			this.currentPane.destroy(); this.currentPane = null;
+		}
 		if (this.parentPane && this.parentPane.itemId !== parentId) { this.parentPane.destroy(); this.parentPane = null; }
 		if (!current) {
 			this.selected = null;
