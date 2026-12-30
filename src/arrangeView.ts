@@ -1089,22 +1089,26 @@ export class ArrangeView extends ItemView {
 		this.createTip.hidden = true;
 		this.register(() => { if (this.createTipTimer !== null) window.clearTimeout(this.createTipTimer); });
 		this.buildMultiBar(composer);
-		if (Platform.isMobileApp) {
-			const dismiss = iconButton(composer, '收起键盘', 'keyboard', () => {
-				this.currentPane?.body.editor.contentDOM.blur();
-			});
-			this.dismissKeyboard = dismiss;
-			dismiss.addClass('gvkit-dismiss-keyboard');
-			dismiss.hidden = true;
-			this.registerDomEvent(this.detail, 'focusin', event => {
-				dismiss.hidden = event.target !== this.currentPane?.body.editor.contentDOM;
-			}, true);
-			this.registerDomEvent(this.detail, 'focusout', () => { dismiss.hidden = true; }, true);
-			setIcon(dismiss.createSpan(), 'chevron-down');
-			// Keep focus until click so the button stays under the finger.
-			dismiss.addEventListener('pointerdown', event => event.preventDefault());
-		}
+		const dismiss = iconButton(composer, '收起键盘', 'keyboard', () => {
+			if (root.ownerDocument.activeElement === this.input) this.input.blur();
+			else this.currentPane?.body.editor.contentDOM.blur();
+		});
+		this.dismissKeyboard = dismiss;
+		dismiss.addClass('gvkit-dismiss-keyboard');
+		dismiss.hidden = true;
+		setIcon(dismiss.createSpan(), 'chevron-down');
+		// Keep focus until click so the button stays under the finger.
+		dismiss.addEventListener('pointerdown', event => event.preventDefault());
 		this.input = composer.createEl('textarea', { attr: { rows: '1', placeholder: '想到就记…', 'aria-label': '新增事项' } });
+		for (const type of ['focusin', 'focusout'] as const) this.registerDomEvent(root, type, event => {
+			if (event.target === this.input) {
+				dismiss.hidden = type === 'focusout';
+				// The left inset changes wrapping even when the textarea width stays fixed.
+				if (this.input.value) this.resizeComposer();
+			} else if (Platform.isMobileApp && event.target === this.currentPane?.body.editor.contentDOM) {
+				dismiss.hidden = type === 'focusout';
+			}
+		}, true);
 		this.createButton = iconButton(composer, '创建事项', 'arrow-up', () => { void this.create(); });
 		this.createButton.addClass('gvkit-arrange-submit');
 		this.assignButton = iconButton(composer, '创建并交办给 AI', 'bot', () => { void this.create(true); });
@@ -1489,6 +1493,16 @@ export class ArrangeView extends ItemView {
 		this.createButton.hidden = this.createDateButton.hidden = empty;
 		this.assignButton.hidden = empty || Boolean(this.choosingParent) || this.multi.size > 0
 			|| !canAssignChild(this.store.items.find(i => i.id === this.selected));
+		this.resizeComposer();
+		const initializing = this.store.canInitialize;
+		this.createDateButton.disabled = initializing || this.busy || Boolean(this.choosingParent) || this.multi.size > 0;
+		this.createDateButton.toggleClass('is-active', Boolean(this.draftDate));
+		this.createDateButton.title = this.draftDate ? `新事项日期：${this.draftDate}${this.draftRepeat ? ` · ${repeatLabel(this.draftRepeat)}` : ''}` : '设置新事项日期';
+		this.input.disabled = initializing || Boolean(this.choosingParent) || this.multi.size > 0 && !this.multiPreview;
+		this.assignButton.disabled = this.createButton.disabled = initializing || this.creating || this.busy || empty || Boolean(this.choosingParent) || this.multi.size > 0;
+		this.syncMulti();
+	}
+	private resizeComposer(): void {
 		const css = window.getComputedStyle(this.input);
 		const line = parseFloat(css.lineHeight) || 24;
 		const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
@@ -1505,13 +1519,6 @@ export class ArrangeView extends ItemView {
 		this.input.style.overflowY = this.input.scrollHeight > height ? 'auto' : 'hidden';
 		// Keep the mobile panel's visible height while its bottom follows the composer.
 		this.contentEl.style.setProperty('--gvkit-arrange-composer-growth', `${Math.max(0, height - minimum)}px`);
-		const initializing = this.store.canInitialize;
-		this.createDateButton.disabled = initializing || this.busy || Boolean(this.choosingParent) || this.multi.size > 0;
-		this.createDateButton.toggleClass('is-active', Boolean(this.draftDate));
-		this.createDateButton.title = this.draftDate ? `新事项日期：${this.draftDate}${this.draftRepeat ? ` · ${repeatLabel(this.draftRepeat)}` : ''}` : '设置新事项日期';
-		this.input.disabled = initializing || Boolean(this.choosingParent) || this.multi.size > 0 && !this.multiPreview;
-		this.assignButton.disabled = this.createButton.disabled = initializing || this.creating || this.busy || empty || Boolean(this.choosingParent) || this.multi.size > 0;
-		this.syncMulti();
 	}
 	private async run(action: () => Promise<unknown>): Promise<boolean> {
 		if (this.busy) return false;
@@ -2811,7 +2818,7 @@ export class ArrangeView extends ItemView {
 		if (Boolean(this.choosingParent) || !currentId || (this.currentPane?.itemId ?? null) !== currentId
 			|| (this.parentPane?.itemId ?? null) !== parentId) this.cancelResize?.();
 		if (this.currentPane && this.currentPane.itemId !== currentId) {
-			if (this.dismissKeyboard) this.dismissKeyboard.hidden = true;
+			if (this.dismissKeyboard && this.contentEl.ownerDocument.activeElement !== this.input) this.dismissKeyboard.hidden = true;
 			this.currentPane.destroy(); this.currentPane = null;
 		}
 		if (this.parentPane && this.parentPane.itemId !== parentId) { this.parentPane.destroy(); this.parentPane = null; }

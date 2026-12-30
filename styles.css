@@ -564,6 +564,7 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange.is-multiselect .gvkit-arrange-composer > textarea { opacity: 0; pointer-events: none; position: absolute; }
 .gvkit-arrange.is-multiselect.is-multi-preview .gvkit-arrange-composer > textarea { position: relative; }
 .gvkit-arrange.is-multiselect.is-multi-preview .gvkit-arrange-multi-bar { position: absolute; left: 0; right: 0; bottom: var(--gvkit-arrange-composer-inset); }
+.gvkit-arrange.is-multiselect .gvkit-arrange-composer > .gvkit-dismiss-keyboard,
 .gvkit-arrange.is-multiselect .gvkit-arrange-submit,
 .gvkit-arrange.is-multiselect .gvkit-arrange-composer-date,
 .gvkit-arrange.is-multiselect .gvkit-arrange-create-tip { visibility: hidden; }

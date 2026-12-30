@@ -64,6 +64,9 @@ for (const mobile of [true, false]) test(`header icon choices persist and keep m
 
 test('note hashes stay visible until heading text is entered', () => exerciseView(false, false, undefined, true));
 
+for (const desktop of [false, true]) test(`composer dismisses keyboard without submitting or losing the draft (desktop=${desktop})`,
+	() => exerciseView(false, false, 'composer', false, desktop));
+
 test('mobile note dismisses keyboard and saves without closing detail', () => exerciseView(false, false, 'dismiss'));
 test('iPad note dismisses keyboard alongside discussion', () => exerciseView(false, false, 'dismiss', false, false, true));
 test('desktop note blur saves without a mobile keyboard button', () => exerciseView(false, false, 'dismiss', false, true));
@@ -76,7 +79,7 @@ for (const device of ['mobile','iPad','desktop']) test('file discussion opens in
 
 test('mobile detail lifts before native scrolling', () => exerciseView(false, false, 'lift'));
 
-async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift' | 'dismiss' | 'talk' | 'files', hashes = false, desktop = false, ipad = false) {
+async function exerciseView(director: boolean, itemLinks = false, headerMobile?: boolean | 'lift' | 'dismiss' | 'composer' | 'talk' | 'files', hashes = false, desktop = false, ipad = false) {
 	const dir = await mkdtemp(join(tmpdir(), 'gvkit-detail-test-'));
 	const window = new Window();
 	const globals = new Map(['window', 'document', 'MouseEvent', 'navigator', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'Node', 'NodeFilter', 'Text', 'HTMLElement', 'getComputedStyle'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -822,10 +825,82 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			for (const call of calls) assert.equal(call.url, 'https://grealm.net/codex-console/api/arrange/' + call.method);
 			return;
 		}
-		if (headerMobile === 'dismiss') {
+		if (headerMobile === 'dismiss' || headerMobile === 'composer') {
 			const style = window.document.createElement('style');
 			style.textContent = await readFile('styles.css', 'utf8');
 			window.document.head.append(style);
+		}
+		if (headerMobile === 'composer') {
+			const input = root.querySelector<HTMLTextAreaElement>('[aria-label="新增事项"]')!;
+			const button = root.querySelector<HTMLButtonElement>('[aria-label="收起键盘"]')!;
+			const dismiss = () => {
+				assert.ok(button && button.parentElement === input.parentElement);
+				assert.notEqual(window.getComputedStyle(button.parentElement!).display, 'none');
+				assert.equal(window.getComputedStyle(button).display, 'flex');
+				assert.equal(window.getComputedStyle(input).paddingLeft, '48px');
+				assert.equal(button.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, cancelable: true })), false);
+				assert.equal(window.document.activeElement, input);
+				button.click();
+				assert.notEqual(window.document.activeElement, input);
+				assert.equal(window.getComputedStyle(button).display, 'none');
+			};
+			const count = store.items.length;
+			input.focus();
+			dismiss();
+			assert.equal(view.createButton.hidden, true);
+			await store.setDelegation(parent, true);
+			await view.select(parent);
+			const pane = view.currentPane;
+			const draft = { text: '下一步\n待补充', date: '2027-01-02', repeat: { unit: 'day', interval: 2, anchor: '2027-01-02' } };
+			const writes: unknown[] = [];
+			view.drafts = { save: async (value: unknown) => { writes.push(value); } };
+			input.focus();
+			input.value = draft.text;
+			view.draftDate = draft.date;
+			view.draftRepeat = { ...draft.repeat };
+			input.dispatchEvent(new window.Event('input', { bubbles: true }));
+			input.setSelectionRange(1, 3);
+			dismiss();
+			for (let i = 0; !writes.length && i < 60; i++) await new Promise(resolve => setTimeout(resolve, 10));
+			assert.deepEqual(writes, [draft]);
+			assert.deepEqual(view.composerDraft(), draft);
+			assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
+			assert.equal(view.currentPane, pane);
+			assert.equal(view.selected, parent);
+			assert.equal(store.items.length, count);
+			for (const control of [view.createButton, view.assignButton, view.createDateButton]) {
+				assert.ok(!control.hidden && !control.disabled);
+			}
+			input.focus();
+			input.dispatchEvent(new window.Event('compositionstart'));
+			input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+			assert.equal(view.creating, false);
+			input.dispatchEvent(new window.Event('compositionend'));
+			dismiss();
+			assert.deepEqual(view.composerDraft(), draft);
+			assert.deepEqual(writes, [draft]);
+
+			const save = view.drafts.save;
+			view.drafts.save = async () => { throw Error('offline'); };
+			input.focus();
+			assert.equal(await view.persistDraft(), false);
+			dismiss();
+			assert.equal(view.createTip.hidden, false);
+			assert.match(view.createTip.textContent, /草稿未能保存到本机/);
+			assert.deepEqual(view.composerDraft(), draft);
+			view.drafts.save = save;
+			if (desktop) {
+				input.focus();
+				input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+			} else view.createButton.click();
+			for (let i = 0; view.creating && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+			assert.equal(store.items.length, count + 1);
+			assert.equal(store.items.find((item: any) => item.title === draft.text)?.parent, parent);
+			assert.equal(view.createTip.hidden, true);
+			assert.equal(input.value, '');
+			return;
+		}
+		if (headerMobile === 'dismiss') {
 			await view.select(parent);
 			const pane = view.currentPane;
 			const input = pane.body.editor.contentDOM;
@@ -839,7 +914,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			const dismiss = () => {
 				assert.equal(window.document.activeElement, input);
 				if (desktop) {
-					assert.equal(button, null);
+					assert.equal(window.getComputedStyle(button!).display, 'none');
 					input.blur();
 					return;
 				}
@@ -885,7 +960,7 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(window.getComputedStyle(button!).display, 'none');
 			view.input.focus();
 			view.input.value = '未提交草稿';
-			assert.equal(window.getComputedStyle(button!).display, 'none');
+			assert.equal(window.getComputedStyle(button!).display, 'flex');
 			pane.body.focus();
 			pane.body.value = '待重试附注';
 			fail = true;
