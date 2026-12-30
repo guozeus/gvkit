@@ -11,14 +11,21 @@ const text = (v: unknown) => typeof v === 'string' && v.length <= 6000;
 const decisions = ['', 'keep', 'delete'] as const;
 export type SpaceDecision = typeof decisions[number];
 export type SpaceItem = { id: string; kind: 'group'|'dir'|'file'; name: string; path: string; bytes: number;
- category: string; advice: string; reason: string; impact: string; recover: string; locked: boolean; focus: boolean;
+ category: string; advice: string; reason: string; impact: string; kept?: string; heldAt?:number; original?:string; project?:string; canPark?:boolean; recover: string; locked: boolean; focus: boolean;
  groupId: string; decision: SpaceDecision; decidedAt: number; delta: number };
+type Entry = [string,string,'dir'|'file'|'changed'|'mount'|'link'|'special',number];
+type Folder = { id:string; parent:string; path:string; size:number; start:number; total:number; skipped:number; entries:Entry[] };
+type Review = { id:string; at:number; ticket:string; expires:number; profile:string; files:number; bytes:number; allow:boolean; reason:string };
+type Command = {action:'park';ids:string[]} | {action:'restore';id:string} | {action:'browse'; id:string; offset:number} | {action:'inspect';id:string;child:string}
+ | {action:'review';id:string} | {action:'erase';id:string;ticket:string};
 export type SpaceState = { v: 1; revision: string; updated: number; scanAt: number; attempt: number; total: number;
  free: number; threshold: number; level: string; error: string; items: SpaceItem[];
+ temporary?:boolean; pages?: Folder[]; inspected?:string; profile?:string; coverage?:{dirs:number;files:number;errors:number;links?:number}; review?:Partial<Review>;
  logs: { at: number; text: string }[]; receipt: { request: string; status: string; message: string } };
 export type SpaceChange = { id: string; decision: SpaceDecision };
 export type SpaceControl = { v: 1; revision: string; request: string; action: 'decide'; changes: SpaceChange[] }
- | { v: 1; revision: string; request: string; action: 'scan'; id: '' };
+ | { v: 1; revision: string; request: string; action: 'scan'; id: '' }
+ | ({v:1;revision:string;request:string} & Command);
 
 function record(raw: string, marker: string) {
  const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trimEnd().split('\n');
@@ -38,10 +45,21 @@ export function parseSpace(raw: string): SpaceState {
   if (!r || !id(r.id) || seen.has(r.id) || !['group','dir','file'].includes(r.kind) || !integer(r.bytes)
    || !['name','path','category','advice','reason','impact','recover'].every(k => text(r[k]))
    || !['保护','保留','可重建','可归档','待判断'].includes(r.advice)
+   || r.canPark!==undefined&&typeof r.canPark!=='boolean'
+   || r.heldAt!==undefined&&(!integer(r.heldAt)||!text(r.original)||!text(r.project))
+   || r.kept!==undefined&&!text(r.kept)
    || typeof r.locked !== 'boolean' || typeof r.focus !== 'boolean'
    || !(r.groupId === '' || id(r.groupId)) || !decisions.includes(r.decision)
    || !integer(r.decidedAt) || !Number.isSafeInteger(r.delta)) throw Error('空间项目记录不完整');
   seen.add(r.id);
+ }
+ if (d.pages!==undefined) {
+  if (!Array.isArray(d.pages) || d.pages.length>64 || !d.coverage || ![d.coverage.dirs,d.coverage.files,d.coverage.errors].every(integer)) throw Error('目录统计出错');
+  for (const p of d.pages) if (!p||!id(p.id)||!(p.parent===''||id(p.parent))||!text(p.path)
+    || ![p.start,p.total,p.size,p.skipped].every(integer)||!Array.isArray(p.entries)||p.entries.length>128
+    || p.entries.some((a:any)=>!Array.isArray(a)||a.length!==4||!id(a[0])||!text(a[1])||!['dir','file','mount','changed','link','special'].includes(a[2])||!integer(a[3]))) throw Error('目录明细出错');
+  const a=d.review;
+  if (a?.id!==undefined && (!seen.has(a.id)||!revision(a.ticket)||a.profile!=='gpt-6.3-astra-xhigh'||typeof a.allow!=='boolean'||!text(a.reason)||![a.at,a.expires,a.files,a.bytes].every(integer))) throw Error('清理复核记录出错');
  }
  return d;
 }
@@ -50,6 +68,9 @@ export function parseSpaceControl(raw: string): SpaceControl | null {
  if (d && d.constructor === Object && Object.keys(d).length === 0) return null;
  if (d?.v !== 1 || !revision(d.revision) || !revision(d.request)) throw Error('空间选择记录格式出错');
  if (d.action === 'scan' && d.id === '') return d;
+ if (d.action==='park'&&Array.isArray(d.ids)&&d.ids.length>0&&d.ids.length<=50&&d.ids.every(id)) return d;
+ if (d.action==='restore'&&id(d.id)) return d;
+ if (id(d.id) && (d.action==='browse'&&integer(d.offset)||d.action==='inspect'&&id(d.child)||d.action==='review'||d.action==='erase'&&revision(d.ticket))) return d;
  if (d.action !== 'decide' || !Array.isArray(d.changes) || !d.changes.length || d.changes.length > 200) throw Error('空间选择范围不完整');
  const seen = new Set();
  for (const r of d.changes) {
@@ -70,10 +91,10 @@ async function read(app: App, path: string) {
  const f = app.vault.getFileByPath(path);
  return f ? app.vault.read(f) : await app.vault.adapter?.exists(path) ? app.vault.adapter.read(path) : null;
 }
-export async function requestSpace(app: App, state: SpaceState, changes: SpaceChange[] | null): Promise<SpaceControl> {
+export async function requestSpace(app: App, state: SpaceState, changes: SpaceChange[] | null | Command): Promise<SpaceControl> {
  const file = app.vault.getFileByPath(SPACE_CONTROL_PATH);
  if (!file) throw Error('空间管理控制尚未同步');
- if (changes !== null) {
+ if (Array.isArray(changes)) {
   if (!changes.length || changes.length > 200) throw Error('每次最多保存 200 项选择');
   const known = new Map(state.items.map(i => [i.id,i]));
   const seen = new Set();
@@ -83,9 +104,19 @@ export async function requestSpace(app: App, state: SpaceState, changes: SpaceCh
    seen.add(c.id);
   }
  }
+ if (changes && !Array.isArray(changes) && (changes.action==='review'||changes.action==='erase')) {
+  const row=state.items.find(x=>x.id===changes.id);
+  if (state.profile!=='gpt-6.3-astra-xhigh'||!row||row.locked||row.decision!=='delete'||!row.kept) throw Error('请先保存删除意向并核对范围');
+  if (changes.action==='erase' && (!state.review?.allow || state.review.id!==row.id || state.review.ticket!==changes.ticket
+     || !state.review.expires || state.review.expires*1000<=Date.now())) throw Error('范围或时间已变更，请重新复核');
+ }
+ if (changes&&!Array.isArray(changes)&&changes.action==='park' && (!changes.ids.length || changes.ids.length>50 ||
+  new Set(changes.ids).size!==changes.ids.length||changes.ids.some(key=>!state.items.find(i=>i.id===key)?.canPark))) throw Error('暂存范围已变更，请重新核对');
+ if (changes&&!Array.isArray(changes)&&changes.action==='restore' && !state.items.find(i=>i.id===changes.id)?.heldAt) throw Error('暂存记录已变更');
  const target: SpaceControl = changes === null
   ? { v:1,revision:state.revision,request:requestId(),action:'scan',id:'' }
-  : { v:1,revision:state.revision,request:requestId(),action:'decide',changes:changes.map(c=>({...c})) };
+  : Array.isArray(changes) ? { v:1,revision:state.revision,request:requestId(),action:'decide',changes:changes.map(c=>({...c})) }
+  : { v:1,revision:state.revision,request:requestId(),...changes };
  await app.vault.process(file, raw => {
   if (file.path !== SPACE_CONTROL_PATH) throw Error('空间控制位置已变更');
   const previous = parseSpaceControl(raw);
@@ -99,13 +130,13 @@ function add<K extends keyof HTMLElementTagNameMap>(p: HTMLElement, tag: K, valu
  if (cls) el.className = cls; p.append(el); return el;
 }
 export function spaceBytes(n: number) {
- return n >= 1073741824 ? (n/1073741824).toFixed(2)+' GiB' : (n/1048576).toFixed(1)+' MiB';
+ return n >= 1073741824 ? (n/1073741824).toFixed(2)+' GiB' : n>=1048576 ? (n/1048576).toFixed(1)+' MiB' : n>=1024 ? (n/1024).toFixed(1)+' KiB' : n+' B';
 }
 export function spaceTime(at: number) {
  return at ? new Date(at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) : '尚无记录';
 }
-type View = 'focus'|'group'|'dir'|'file'|'decisions';
-const views: [View,string][] = [['focus','优先处理'],['group','按用途'],['dir','大目录'],['file','大文件'],['decisions','已确认']];
+type View = 'holding'|'tree'|'focus'|'group'|'dir'|'file'|'decisions';
+const views: [View,string][] = [['focus','优先处理'],['tree','全部目录'],['holding','临时目录'],['group','按用途'],['dir','大目录'],['file','大文件'],['decisions','已确认']];
 const levelNames: Record<string,string> = {normal:'空间充足',low:'建议整理',critical:'信息库备份空间不足',urgent:'备份空间紧张'};
 
 export class DirectorSpace {
@@ -131,6 +162,12 @@ export class DirectorSpace {
  private view: View = 'focus';
  private page = 0;
  private query = '';
+ private folder = '';
+ private offset = 0;
+ private detailId = '';
+ private armed = '';
+ private parkDrafts = new Set<string>();
+ private back: {folder:string;offset:number;page:number}[] = [];
  private drafts = new Map<string,SpaceDecision>();
  private request: SpaceControl | null = null;
  private requestAt = 0;
@@ -140,14 +177,14 @@ export class DirectorSpace {
   this.summary = add(this.root,'summary','空间管理 · 等待状态同步');
   const body = add(this.root,'div','','gvkit-space-body');
   this.info = add(body,'div','','gvkit-space-info');
-  add(body,'p','默认保留。可以连续标记想删除的项目，再保存这一批。当前只记录意向，文件仍在。','gvkit-space-policy');
+  add(body,'p','暂存会把资料移到项目外，仍占空间，可放回。标记删除后，需经 GPT-6.3 极高复核并由你确认才会永久删除。','gvkit-space-policy');
   this.tools = add(body,'div','','gvkit-space-tools');
   this.messageEl = add(body,'div','','gvkit-space-message'); this.messageEl.setAttribute('role','status');
   this.staging = add(body,'div','','gvkit-space-staging');
   this.tabs = add(body,'div','','gvkit-space-tabs'); this.tabs.setAttribute('role','tablist');
   this.search = add(body,'input','','gvkit-space-search'); this.search.type = 'search';
   this.search.placeholder = '查找名称、用途或路径'; this.search.setAttribute('aria-label','查找空间项目');
-  this.search.oninput = () => { this.query=this.search.value.trim().toLocaleLowerCase(); this.page=0; this.paintList(); };
+  this.search.oninput = () => { this.query=this.search.value.trim().toLocaleLowerCase(); this.page=0; this.detailId=''; this.paintList(); };
   this.list = add(body,'div','','gvkit-space-list');
   this.footer = add(body,'div','','gvkit-space-footer');
   this.history = add(body,'details','','gvkit-space-history');
@@ -176,6 +213,20 @@ export class DirectorSpace {
     if (ok && this.request.action==='decide') {
      for (const c of this.request.changes) if (this.drafts.get(c.id)===c.decision) this.drafts.delete(c.id);
     }
+    if (ok && this.request.action==='park') {
+     for(const key of this.request.ids)this.parkDrafts.delete(key);
+     this.view='holding';this.page=0;this.resetSearch();this.detailId='';
+    }
+    if (ok && this.request.action==='restore') { this.view='holding';this.page=0;this.resetSearch();this.detailId=''; }
+    if (ok && this.request.action==='decide' && this.data.profile && this.request.changes.some(c=>c.decision==='delete')) {
+     this.view='decisions';this.page=0;this.resetSearch();this.detailId='';
+     this.message='已标记，文件仍在。请核对下方项目并发起复核。';
+    }
+    if (ok && this.request.action==='browse') {
+     this.view='tree';this.folder=this.request.id;this.offset=this.request.offset;this.page=0;this.detailId='';
+    }
+    if (ok && this.request.action==='inspect') this.detailId=this.request.child;
+    this.armed='';
     this.request=null;
    }
   } catch {
@@ -195,14 +246,31 @@ export class DirectorSpace {
    add(this.info,'strong','剩余 '+spaceBytes(d.free)+' / '+spaceBytes(d.total));
    add(this.info,'span','扫描 '+spaceTime(d.scanAt)+' · 北京时间');
    if (d.level!=='normal') add(this.info,'span',levelNames[d.level] || '请关注空间','gvkit-space-alert');
+   if (d.coverage) {
+    add(this.info,'span','全盘 '+d.coverage.dirs.toLocaleString('zh-CN')+' 个目录 · '+d.coverage.files.toLocaleString('zh-CN')+' 个文件');
+    if(d.coverage.errors) add(this.info,'span','有 '+d.coverage.errors+' 处未能读取','gvkit-space-alert');
+   }
    if (d.error) add(this.info,'div',d.error,'gvkit-space-alert');
    for (const log of d.logs) add(this.history,'div',spaceTime(log.at)+' · '+log.text,'gvkit-space-log');
   }
   this.button(this.tools,'重新读取',()=>{void this.refresh();},this.reading);
-  this.button(this.tools,'重新扫描',()=>{void this.submit(null);},!d||!this.controlReady||pending||this.drafts.size>0);
+  this.button(this.tools,'重新扫描',()=>{void this.submit(null);},!d||!this.controlReady||pending||this.drafts.size>0||this.parkDrafts.size>0);
+  if (this.parkDrafts.size) {
+   add(this.staging,'span','待暂存 '+this.parkDrafts.size+' 项');
+   this.button(this.staging,'移入临时目录',()=>{void this.submit({action:'park',ids:[...this.parkDrafts]});},!d||!this.controlReady||pending,'mod-cta');
+   this.button(this.staging,'撤销暂存标记',()=>{this.parkDrafts.clear();this.paint();},pending);
+   const review=add(this.staging,'details','','gvkit-space-draft-list');
+   add(review,'summary','查看将移走的内容');
+   for(const key of this.parkDrafts){
+    const x=d?.items.find(i=>i.id===key);
+    const line=add(review,'div','','gvkit-space-draft-row');
+    add(line,'span',x?.path??'项目已变更');
+    this.button(line,'移出本批',()=>{this.parkDrafts.delete(key);this.paint();},pending);
+   }
+  }
   if (this.drafts.size) {
    add(this.staging,'span','待保存 '+this.drafts.size+' 项');
-   this.button(this.staging,'保存这批选择',()=>{void this.submit([...this.drafts].map(([id,decision])=>({id,decision})));},!d||!this.controlReady||pending,'mod-cta');
+   this.button(this.staging,d?.profile&&[...this.drafts.values()].includes('delete')?'保存标记，去复核':'保存这批选择',()=>{void this.submit([...this.drafts].map(([id,decision])=>({id,decision})));},!d||!this.controlReady||pending,'mod-cta');
    this.button(this.staging,'撤销本批',()=>{this.drafts.clear();this.paint();},pending);
    const preview=add(this.staging,'details','','gvkit-space-draft-list');
    add(preview,'summary','查看本批项目');
@@ -216,6 +284,10 @@ export class DirectorSpace {
   let message=this.message;
   if (pending) message='已提交，等待开发机确认。通常约一分钟，可先继续整理其他项目。';
   if (pending && this.requestAt && Date.now()-this.requestAt>90000) message='回执尚未同步，请重新读取核对。为避免重复提交，本批仍保留。';
+  if (this.request?.action==='park'||this.request?.action==='restore') message='正在移动并核对原件。仅改变位置，不会永久删除。';
+  if (this.request?.action==='review') message='正在请 GPT-6.3 Astra 极高复核。文件仍保留。';
+  if (this.request?.action==='erase') message='正在核对原清单并执行，请等候回执。';
+  if (this.request?.action==='browse'||this.request?.action==='inspect') message='开发机正在读取明细，通常约一分钟。';
   this.messageEl.textContent=message;this.messageEl.hidden=!message;
   this.paintList();
  }
@@ -231,31 +303,51 @@ export class DirectorSpace {
   this.tabs.replaceChildren();this.list.replaceChildren();this.footer.replaceChildren();
   if (!d) { add(this.list,'p','等待开发机空间状态同步。');return; }
   for (const [view,label] of views) {
-   const b=this.button(this.tabs,label,()=>{this.view=view;this.page=0;this.paintList();});
+   if (view==='tree'&&!d.pages?.length || view==='holding'&&!d.temporary) continue;
+   const b=this.button(this.tabs,label,()=>{this.view=view;this.page=0;this.detailId='';this.armed='';this.resetSearch();this.paintList();});
    b.setAttribute('role','tab');b.setAttribute('aria-selected',String(this.view===view));
   }
+  if (this.view==='tree'&&d.pages?.length) {this.paintTree(d);return;}
+  this.search.placeholder='查找名称、用途或路径';
+  if (this.view==='holding') add(this.list,'p','tempfordel · 按项目存放，不会到期自动删除。原位置如有新文件，放回时不会覆盖。','gvkit-space-count');
   const found=d.items.filter(i=>{
    const picked=this.selected(i);
-   const scope=this.view==='focus'?i.focus&&!picked&&!i.locked:this.view==='decisions'?!!picked:i.kind===this.view;
-   return scope && (!this.query||[i.name,i.path,i.reason,i.impact,i.recover,i.category].join(' ').toLocaleLowerCase().includes(this.query));
-  }).sort((a,b)=>b.bytes-a.bytes||a.id.localeCompare(b.id));
+   const scope=this.view==='holding'?!!i.heldAt:this.view==='focus'?i.focus&&!picked&&!i.locked&&!this.parkDrafts.has(i.id):this.view==='decisions'?!!picked||this.parkDrafts.has(i.id):i.kind===this.view&&(this.view==='group'||i.bytes>=d.threshold);
+   return scope && (!this.query||[i.name,i.path,i.reason,i.impact,i.kept,i.recover,i.category,i.original,i.project].join(' ').toLocaleLowerCase().includes(this.query));
+  }).sort((a,b)=>(this.view==='holding'?(a.project??'').localeCompare(b.project??''):0)||b.bytes-a.bytes||a.id.localeCompare(b.id));
   const pages=Math.max(1,Math.ceil(found.length/24));this.page=Math.min(this.page,pages-1);
   add(this.list,'div',found.length+' 项 · 目录包含下级，用量不能相加','gvkit-space-count');
-  if (!found.length) add(this.list,'p',this.view==='focus'?'暂无需要新确认的重点项目。已确认的内容可在“已确认”查看。':'没有符合条件的项目。');
+  if (!found.length) add(this.list,'p',this.view==='focus'?'暂无需要新确认的重点项目。已确认的内容可在“已确认”查看。':this.view==='holding'&&!this.query?'暂时没有移入的项目。':'没有符合条件的项目。');
   for (const item of found.slice(this.page*24,(this.page+1)*24)) {
+   this.card(d,item);
+  }
+  this.pager(pages);
+ }
+ private card(d:SpaceState,item:SpaceItem) {
    const card=add(this.list,'article','','gvkit-space-card');card.dataset.spaceId=item.id;
    const head=add(card,'div','','gvkit-space-card-head');
    add(head,'strong',item.name);add(head,'span',spaceBytes(item.bytes),'gvkit-space-size');
-   add(card,'p',item.reason||'用途待查明，请先保留。','gvkit-space-purpose');
-   const detail=add(card,'details','','gvkit-space-detail');add(detail,'summary','用途、影响和恢复方式');
-   for (const [label,value] of [['用途与来源',item.reason],['移走后会怎样',item.impact],['如何恢复或重新生成',item.recover],['所在位置',item.path]]) {
+   if (item.heldAt) add(card,'p','暂存于 '+spaceTime(item.heldAt)+' · 原位置 '+item.original,'gvkit-space-count');
+   const origin=item.reason.split('实测 ')[0]!;
+   if (origin && !origin.includes('这里可能包含')) add(card,'p',origin,'gvkit-space-purpose');
+   const line=(label:string,value:string,cls:string)=>{
+    const el=add(card,'p','',cls);add(el,'strong',label+'　');add(el,'span',value);
+   };
+   line('删除会消失',item.impact,'gvkit-space-loss');
+   line('会保留',item.kept||'尚未核实，请先保留。','gvkit-space-kept');
+   if (item.canPark && !item.decision) add(card,'p','暂存会移走原位置的文件。依赖原路径的工具可能要放回后才能使用。','gvkit-space-count');
+   const detail=add(card,'details','','gvkit-space-detail');add(detail,'summary','查看位置、占用与恢复方式');
+   for (const [label,value] of [['用途与来源',item.reason],['如何恢复或重新生成',item.recover],['所在位置',item.path]]) {
     add(detail,'h5',label);add(detail,'p',value||'尚未核实，请先保留。');
    }
    if (item.delta) add(detail,'p',(item.delta>0?'较上次增加 ':'较上次减少 ')+spaceBytes(Math.abs(item.delta)));
    const row=add(card,'div','','gvkit-space-actions');
    const picked=this.selected(item),draft=this.drafts.has(item.id);
-   const busy=this.pending()&&this.request?.action==='decide'&&this.request.changes.some(c=>c.id===item.id);
-   if (picked) {
+   const busy=!!(this.pending()&&this.request?.action==='decide'&&this.request.changes.some(c=>c.id===item.id));
+   if (this.parkDrafts.has(item.id)) {
+    add(row,'span','已标记暂存，尚未移动','gvkit-space-decision');
+    this.button(row,'撤销暂存标记',()=>{this.parkDrafts.delete(item.id);this.paint();},this.pending());
+   } else if (picked) {
     add(row,'span',(draft?'待保存 · ':'已确认 · ')+(picked==='keep'?'长期保留':'删除意向，尚未删除'),'gvkit-space-decision');
     this.button(row,draft?'撤销选择':'撤回决定',()=>this.stage(item,item.decision&&draft?item.decision:''),!!busy);
    } else if (item.locked) {
@@ -264,15 +356,116 @@ export class DirectorSpace {
     this.button(row,'标记删除',()=>this.stage(item,'delete'),!!busy,'gvkit-space-delete');
     this.button(row,'长期保留',()=>this.stage(item,'keep'),!!busy);
    }
+   if (item.canPark&&!picked&&!this.parkDrafts.has(item.id)) {
+    this.button(row,'标记移入临时目录',()=>{
+     if (this.parkDrafts.size>=50) this.message='一次最多移动 50 项。';
+     else this.parkDrafts.add(item.id);
+     this.paint();
+    },this.pending());
+   }
+   if (item.heldAt&&!picked) {
+    this.button(row,'放回原处',()=>{void this.submit({action:'restore',id:item.id});},this.pending());
+   }
+   if (d.pages?.length && item.kind!=='file' && (item.kind==='dir'||d.pages.some(p=>p.id===item.id.replace(/^group-/,'dir-'))||d.items.some(i=>i.id===item.id.replace(/^group-/,'dir-')))) {
+    const folder=item.id.replace(/^group-/,'dir-');
+    this.button(row,'展开目录',()=>{ this.back=[];this.openFolder(folder,0); },this.pending());
+   }
    if (item.decidedAt && !draft) add(card,'div','确认于 '+spaceTime(item.decidedAt),'gvkit-space-count');
+   if (!draft && !item.locked && picked==='delete' && d.profile==='gpt-6.3-astra-xhigh') this.reviewPanel(d,item,card);
+ }
+ private resetSearch() { this.query='';this.search.value=''; }
+ private openFolder(id:string,offset:number,page=0) {
+  if (!this.data?.pages?.length || this.pending()) return;
+  this.view='tree';this.page=page;this.resetSearch();this.detailId='';this.armed='';
+  if (this.data.pages.some(p=>p.id===id&&p.start===offset)) {
+   this.folder=id;this.offset=offset;this.paintList();
+  } else void this.submit({action:'browse',id,offset});
+ }
+ private paintTree(d:SpaceState) {
+  const pages=d.pages!;
+  const current=pages.find(p=>p.id===this.folder&&p.start===this.offset)??pages.find(p=>p.path==='/'&&p.start===0);
+  if (!current) {add(this.list,'p','目录已更新，请重新读取。');return;}
+  this.folder=current.id;this.offset=current.start;
+  const waiting=this.pending()||!this.controlReady;
+  const nav=add(this.list,'div','','gvkit-space-actions');
+  const home=pages.find(p=>p.path==='/');
+  if (current.parent && home) {
+   this.button(nav,'根目录',()=>{this.back=[];this.openFolder(home.id,0);},waiting);
+   this.button(nav,'返回上级',()=>{
+    const previous=this.back.pop();
+    if (previous?.folder===current.parent) this.openFolder(previous.folder,previous.offset,previous.page);
+    else this.openFolder(current.parent,0);
+   },waiting);
   }
+  add(nav,'strong',current.path);
+  add(this.list,'p','按占用从大到小 · '+current.total+' 项 · '+spaceBytes(current.size)+'。目录已含下级，链接不跟随，敏感名称已隐去。','gvkit-space-count');
+  if (current.skipped) add(this.list,'p',current.skipped+' 项读取时有变化，请重新扫描。','gvkit-space-alert');
+  const batch=()=>{
+   if (current.total<=128) return;
+   const box=add(this.list,'div','','gvkit-space-actions');
+   this.button(box,'上一批',()=>this.openFolder(current.id,current.start-128),waiting||current.start===0);
+   add(box,'span',(current.start+1)+'–'+(current.start+current.entries.length)+' / '+current.total);
+   this.button(box,'下一批',()=>this.openFolder(current.id,current.start+128),waiting||current.start+128>=current.total);
+  };
+  batch();
+  this.search.placeholder=current.total>128?'查找当前这批名称':'查找当前目录名称';
+  const filtered=current.entries.filter(a=>a[1].toLocaleLowerCase().includes(this.query));
+  const count=Math.max(1,Math.ceil(filtered.length/24));this.page=Math.min(count-1,this.page);
+  const index=new Map(d.items.map(x=>[x.id,x]));
+  const detail=this.detailId&&index.get(this.detailId);
+  if (detail) {
+   this.button(this.list,'收起这项说明',()=>{this.detailId='';this.paintList();});
+   this.card(d,detail);
+  }
+  if (!filtered.length) add(this.list,'p',this.query?'本批没有符合条件的内容。':'此目录为空。');
+  const types={dir:'目录',file:'文件',link:'链接',mount:'其他挂载点',changed:'新目录，请重扫',special:'系统特殊项'};
+  for (const [key,name,kind,bytes] of filtered.slice(this.page*24,(this.page+1)*24)) {
+   const line=add(this.list,'div','','gvkit-space-tree-row');
+   const group=index.get(key.replace(/^(dir|file)-/,'group-'));
+   const item=(group&&!group.path.includes('（不含另列子用途）')?group:undefined)??index.get(key);
+   const head=add(line,'div','','gvkit-space-card-head');
+   add(head,'strong',name);add(head,'span',kind==='mount'||kind==='changed'?'—':spaceBytes(bytes),'gvkit-space-size');
+   const actions=add(line,'div','','gvkit-space-actions');
+   const picked=item&&this.selected(item);
+   add(actions,'span',types[kind]+(picked==='keep'?' · 长期保留':picked==='delete'?' · 标记待核':item?.locked?' · 已保护':''),'gvkit-space-count');
+   if (kind==='dir') this.button(actions,'展开',()=>{
+    this.back.push({folder:current.id,offset:current.start,page:this.page});this.openFolder(key,0);
+   },waiting);
+   if (item) this.button(actions,'查看影响',()=>{this.detailId=item.id;this.paintList();this.list.querySelector('article')?.scrollIntoView?.({block:'nearest'});});
+   else if ((kind==='dir'||kind==='file') && !name.startsWith('[内部项-')&&!name.startsWith('[已隐去'))
+    this.button(actions,'单独查看',()=>{void this.submit({action:'inspect',id:current.id,child:key});},waiting);
+  }
+  this.pager(count);
+ }
+ private reviewPanel(d:SpaceState,item:SpaceItem,card:HTMLElement) {
+  const busy=this.pending()||!this.controlReady||!!this.drafts.size||!!this.parkDrafts.size;
+  const area=add(card,'div','','gvkit-space-review');
+  const a=d.review;
+  if (a?.id===item.id) {
+   add(area,'p','GPT-6.3 Astra 极高 · '+(a.allow?'复核通过':'保留')+' · '+a.files+' 个文件 · '+spaceBytes(a.bytes??0));
+   add(area,'p',a.reason);
+   if (a.allow && a.ticket && a.expires && a.expires*1000>Date.now()) {
+    const ticket=a.ticket;
+    if (this.armed===ticket) {
+     add(area,'strong','永久删除本项已核对的内容？操作不可撤销。');
+     add(area,'p',item.path);
+     this.button(area,'取消',()=>{this.armed='';this.paintList();},busy);
+     this.button(area,'确认永久删除',()=>{this.armed='';void this.submit({action:'erase',id:item.id,ticket});},busy,'gvkit-space-delete');
+    } else this.button(area,'删除已复核内容…',()=>{this.armed=ticket;this.paintList();},busy,'gvkit-space-delete');
+    return;
+   }
+   if (a.allow) add(area,'span','本次复核已过期，请重新核对。');
+  }
+  this.button(area,'请 GPT-6.3 极高复核',()=>{void this.submit({action:'review',id:item.id});},busy);
+ }
+ private pager(pages:number) {
   if (pages>1) {
    this.button(this.footer,'上一页',()=>{this.page--;this.paintList();},this.page===0);
    add(this.footer,'span',this.page+1+' / '+pages);
    this.button(this.footer,'下一页',()=>{this.page++;this.paintList();},this.page===pages-1);
   }
  }
- private async submit(changes: SpaceChange[] | null) {
+ private async submit(changes: SpaceChange[] | null | Command) {
   if (!this.active||!this.data||this.pending()||!this.controlReady) return;
   const sync=this.root.parentElement?.querySelector<HTMLElement>('.gvkit-sync-status')?.dataset.state;
   if (sync&&['disconnected','disabled','paused','error','connecting','uninitialized'].includes(sync)) {

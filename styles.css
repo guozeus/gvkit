@@ -855,3 +855,14 @@ button.gvkit-file-bubble[hidden] { display: none; }
 .gvkit-space-draft-list { flex-basis: 100%; }
 .gvkit-space-draft-list summary { cursor: pointer; }
 .gvkit-space-draft-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin-block: 5px; }
+
+.gvkit-space-loss, .gvkit-space-kept, .gvkit-space-review p { margin: 5px 0; }
+.gvkit-space-loss strong { color: var(--text-warning); }
+.gvkit-space-kept strong { color: var(--text-success, var(--text-accent)); }
+.gvkit-space-review { background: var(--background-secondary); margin-top: 8px; border-radius: 8px; padding: 10px; }
+.gvkit-space-review button { margin: 4px 8px 0 0; }
+.gvkit-space-tree-row { border-top: 1px solid var(--background-modifier-border); padding-block: 8px; }
+.gvkit-space-tree-row .gvkit-space-actions { margin-top: 3px; }
+.gvkit-space-tree-row .gvkit-space-count { flex: 1; }
+.gvkit-space-tree-row strong { font-weight: 550; }
+.gvkit-space-body .gvkit-space-count { font-size: var(--font-ui-small); }
