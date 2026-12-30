@@ -867,3 +867,13 @@ button.gvkit-file-bubble[hidden] { display: none; }
 .gvkit-space-tree-row .gvkit-space-count { flex: 1; }
 .gvkit-space-tree-row strong { font-weight: 550; }
 .gvkit-space-body .gvkit-space-count { font-size: var(--font-ui-small); }
+.gvkit-director-weekly .gvkit-weekly-body { max-height: min(56vh, 620px); overscroll-behavior: contain; }
+.gvkit-weekly-body summary { cursor: pointer; padding-block: 7px; overflow-wrap: anywhere; }
+.gvkit-backup-bar, .gvkit-backup-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.gvkit-backup-bar { position: sticky; top: 0; z-index: 2; background: var(--background-primary); }
+.gvkit-backup-search { width: 100%; min-width: 0; font-size: 16px; }
+.gvkit-backup-row { border-top: 1px solid var(--background-modifier-border); padding-block: 4px; }
+.gvkit-backup-row summary { font-weight: 600; }
+.gvkit-weekly-body .gvkit-backup-actions button, .gvkit-weekly-body .gvkit-backup-bar button { min-height: 40px; margin-block: 4px; }
+.gvkit-backup-actions button[aria-pressed=true] { background: var(--interactive-accent); color: var(--text-on-accent); }
+.gvkit-backup-alert { color: var(--text-warning); }

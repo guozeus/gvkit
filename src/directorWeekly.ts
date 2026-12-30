@@ -1,3 +1,4 @@
+import { DirectorBackup, SCOPE } from './directorBackup';
 import type { App, Component } from 'obsidian';
 
 export const SERVICES_PATH = 'settings/gvkit/director-services.md';
@@ -73,6 +74,8 @@ export class DirectorWeekly {
  readonly root: HTMLDetailsElement;
  private summary: HTMLElement;
  private body: HTMLElement;
+ private backup:DirectorBackup;
+ private badge='';
  private weekly: Weekly | null = null;
  private control: Control | null = null;
  private controlReady = false;
@@ -86,11 +89,18 @@ export class DirectorWeekly {
  constructor(private app: App, host: Component, parent: HTMLElement) {
   this.root = add(parent, 'details', '', 'gvkit-director-weekly');
   this.root.hidden = true;
-  this.summary = add(this.root, 'summary', '周备份 · 等待状态同步');
-  this.body = add(this.root, 'div', '', 'gvkit-weekly-body');
+  this.summary = add(this.root, 'summary', '备份管理 · 等待状态同步');
+  const scroll=add(this.root,'div','','gvkit-weekly-body');
+  const scope=add(scroll,'div');
+  this.backup=new DirectorBackup(app,scope,badge=>{this.badge=badge;this.paint();});
+  const weekly=add(scroll,'details');
+  add(weekly,'summary','周备份 · 状态、设置与日志');
+  scroll.prepend(weekly);
+  this.body=add(weekly,'div');
   this.body.setAttribute('aria-live', 'polite');
   for (const event of ['create', 'modify', 'delete', 'rename'] as const) {
    host.registerEvent(app.vault.on(event as 'modify', file => {
+    if (this.active && file.path===SCOPE) void this.backup.refresh();
     if (this.active && [SERVICES_PATH, SERVICE_CONTROL_PATH].includes(file.path)) void this.refresh();
    }));
   }
@@ -99,6 +109,7 @@ export class DirectorWeekly {
  show(active: boolean) { this.active = active; this.root.hidden = !active; }
  async refresh() {
   if (!this.active || this.closed) return;
+  const scope=this.backup.refresh();
   const token = ++this.token; this.reading = true;
   try {
    const [status, control] = await Promise.all([read(this.app, SERVICES_PATH), read(this.app, SERVICE_CONTROL_PATH)]);
@@ -113,11 +124,11 @@ export class DirectorWeekly {
     this.request = null;
    }
   } catch { if (token === this.token) { this.weekly = null; this.controlReady = false; this.message = '读取周备份状态出错，请检查同步'; } }
-  finally { if (token === this.token && !this.closed) { this.reading = false; this.paint(); } }
+  finally { await scope; if (token === this.token && !this.closed) { this.reading = false; this.paint(); } }
  }
  private paint() {
   const w = this.weekly;
-  this.summary.textContent = '周备份 · ' + (w ? weeklyLabels[w.status] + ' · ' + w.completed + '/' + w.total + ' 组'
+  this.summary.textContent = '备份管理 · ' + (this.badge?this.badge+' · ':'') + '周备份 · ' + (w ? weeklyLabels[w.status] + ' · ' + w.completed + '/' + w.total + ' 组'
    : this.reading ? '正在读取…' : '等待状态同步');
   this.body.replaceChildren();
   if (w) {
