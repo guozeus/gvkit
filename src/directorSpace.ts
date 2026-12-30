@@ -21,7 +21,7 @@ type Batch = {active:boolean;total:number;done:number;deleted:number;parked:numb
 type Command = {action:'park';ids:string[]} | {action:'restore';id:string} | {action:'browse'; id:string; offset:number} | {action:'inspect';id:string;child:string}
  | {action:'review';id:string} | {action:'erase';id:string;ticket:string};
 export type SpaceState = { v: 1; revision: string; updated: number; scanAt: number; attempt: number; total: number;
- free: number; threshold: number; level: string; error: string; items: SpaceItem[];
+ free: number; dataDisk?: {path:string;online:boolean;total:number;free:number}; threshold: number; level: string; error: string; items: SpaceItem[];
  unified?:boolean; batch?:Batch; temporary?:boolean; pages?: Folder[]; inspected?:string; profile?:string; coverage?:{dirs:number;files:number;errors:number;links?:number}; review?:Partial<Review>;
  logs: { at: number; text: string }[]; receipt: { request: string; status: string; message: string } };
 export type SpaceChange = { id: string; decision: SpaceDecision|'park' };
@@ -36,6 +36,9 @@ function record(raw: string, marker: string) {
 }
 export function parseSpace(raw: string): SpaceState {
  const d = record(raw, STATUS_MARK);
+ const disk = d?.dataDisk;
+ if (disk!==undefined && (!disk||!text(disk.path)||!disk.path.startsWith('/')||typeof disk.online!=='boolean'
+  || ![disk.total,disk.free].every(integer)||disk.free>disk.total||(disk.online?disk.total===0:disk.total!==0))) throw Error('数据盘状态不完整');
  if (d?.v !== 1 || !revision(d.revision) || ![d.updated,d.scanAt,d.attempt,d.total,d.free,d.threshold].every(integer)
   || d.free > d.total || !['normal','low','critical','urgent'].includes(d.level) || !text(d.error)
   || !Array.isArray(d.items) || d.items.length > 10000 || !Array.isArray(d.logs) || d.logs.length > 128
@@ -267,12 +270,18 @@ export class DirectorSpace {
  }
  private paint() {
   const d=this.data,pending=this.pending();
-  this.summary.textContent='空间管理 · '+(d?(d.scanAt?'剩余 '+spaceBytes(d.free)+' · '+levelNames[d.level]:'尚未完成扫描'):'等待状态同步');
+  const disk=d?.dataDisk;
+  const remaining=d&&disk?'系统盘剩余 '+spaceBytes(d.free)+' · '+(disk.online?'数据盘剩余 '+spaceBytes(disk.free):'数据盘未挂载'):'';
+  this.summary.textContent='空间管理 · '+(d?(d.scanAt?(remaining||'剩余 '+spaceBytes(d.free))+(disk&&d.level==='normal'?'':' · '+levelNames[d.level]):'尚未完成扫描'):'等待状态同步');
   this.info.replaceChildren();this.tools.replaceChildren();this.staging.replaceChildren();
   this.history.querySelectorAll('.gvkit-space-log').forEach(e=>e.remove());
   if (d) {
    this.policy.textContent=d.unified?'统一提交即确认。GPT-6.3 极高逐项核实，符合下方说明就永久删除，有疑问才请你判断。暂存可放回，仍占空间。':'标记后仅记录意向，需另行复核。暂存可放回，仍占空间。';
-   add(this.info,'strong','剩余 '+spaceBytes(d.free)+' / '+spaceBytes(d.total));
+   add(this.info,'strong',(disk?'系统盘':'')+'剩余 '+spaceBytes(d.free)+' / '+spaceBytes(d.total));
+   if (disk) {
+    if (disk.online) add(this.info,'strong','数据盘剩余 '+spaceBytes(disk.free)+' / '+spaceBytes(disk.total));
+    else add(this.info,'span','数据盘未就绪，已暂停该盘操作。挂载后会重新扫描。','gvkit-space-alert');
+   }
    add(this.info,'span','扫描 '+spaceTime(d.scanAt)+' · 北京时间');
    if (d.level!=='normal') add(this.info,'span',levelNames[d.level] || '请关注空间','gvkit-space-alert');
    if (d.coverage) {
@@ -385,7 +394,7 @@ export class DirectorSpace {
   }
   if (this.view==='tree'&&d.pages?.length) {this.paintTree(d);return;}
   this.search.placeholder='查找名称、用途或路径';
-  if (this.view==='holding') add(this.list,'p','tempfordel · 按项目存放，不会到期自动删除。原位置如有新文件，放回时不会覆盖。','gvkit-space-count');
+  if (this.view==='holding') add(this.list,'p',d.dataDisk?'两块盘各自暂存，按项目统一显示。暂存不释放空间，不会自动删除，放回时不覆盖新文件。':'tempfordel · 按项目存放，不会到期自动删除。原位置如有新文件，放回时不会覆盖。','gvkit-space-count');
   const found=d.items.filter(i=>{
    const picked=this.selected(i);
    const scope=this.view==='holding'?!!i.heldAt:this.view==='focus'?i.focus&&!picked&&!i.locked&&!this.parkDrafts.has(i.id):this.view==='decisions'?!!picked||this.parkDrafts.has(i.id):i.kind===this.view&&(this.view==='group'||i.bytes>=d.threshold);
@@ -402,7 +411,8 @@ export class DirectorSpace {
  private card(d:SpaceState,item:SpaceItem) {
    const card=add(this.list,'article','','gvkit-space-card');card.dataset.spaceId=item.id;
    const head=add(card,'div','','gvkit-space-card-head');
-   add(head,'strong',item.name);add(head,'span',spaceBytes(item.bytes),'gvkit-space-size');
+   const volume=d.dataDisk?(item.path===d.dataDisk.path||item.path.startsWith(d.dataDisk.path+'/')?'数据盘 · ':'系统盘 · '):'';
+   add(head,'strong',item.name);add(head,'span',volume+spaceBytes(item.bytes),'gvkit-space-size');
    if (item.heldAt) add(card,'p','暂存于 '+spaceTime(item.heldAt)+' · 原位置 '+item.original,'gvkit-space-count');
    const origin=item.reason.split('实测 ')[0]!;
    if (origin && !origin.includes('这里可能包含')) add(card,'p',origin,'gvkit-space-purpose');
@@ -469,9 +479,14 @@ export class DirectorSpace {
   this.folder=current.id;this.offset=current.start;
   const waiting=this.pending()||!this.controlReady;
   const nav=add(this.list,'div','','gvkit-space-actions');
-  const home=pages.find(p=>p.path==='/');
+  const home=pages.find(p=>p.path==='/'&&!p.start);
+  const data=d.dataDisk?.online&&pages.find(p=>p.path===d.dataDisk?.path&&!p.start);
+  if (data && home) {
+   this.button(nav,'系统盘',()=>{this.back=[];this.openFolder(home.id,0);},waiting||current.id===home.id&&!current.start);
+   this.button(nav,'数据盘',()=>{this.back=[];this.openFolder(data.id,0);},waiting||current.id===data.id&&!current.start);
+  }
   if (current.parent && home) {
-   this.button(nav,'根目录',()=>{this.back=[];this.openFolder(home.id,0);},waiting);
+   if (!data) this.button(nav,'根目录',()=>{this.back=[];this.openFolder(home.id,0);},waiting);
    this.button(nav,'返回上级',()=>{
     const previous=this.back.pop();
     if (previous?.folder===current.parent) this.openFolder(previous.folder,previous.offset,previous.page);
