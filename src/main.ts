@@ -26,6 +26,7 @@ import { ItemDocuments } from './itemDocument';
 import { decorateItemDocumentSection } from './itemDocumentCore';
 import { validCollabPath } from './collabBoardCore';
 import { registerAutoUpdate, runningVersion } from './autoUpdate';
+import { registerToolbarMigration } from './mobileToolbar';
 import { registerArrange } from './arrangeView';
 import { registerFileTalk } from './fileTalk';
 import { registerSyncStatus } from './syncStatus';
@@ -313,6 +314,7 @@ export default class GvkitPlugin extends Plugin {
 		this.registerCurrentDocumentSearchCommand();
 		this.registerStyleCommands();
 		this.registerBlockLinkCommands();
+		registerToolbarMigration(this);
 		this.registerEditorExtension(gvkitEditorDecorations(editorLivePreviewField));
 		void this.initializeDocumentActions(arrange.store, indexNavigation);
 
