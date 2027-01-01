@@ -28,6 +28,7 @@ import { validCollabPath } from './collabBoardCore';
 import { registerAutoUpdate, runningVersion } from './autoUpdate';
 import { registerToolbarMigration } from './mobileToolbar';
 import { iphoneColorIcon } from './iphoneColorIcon';
+import { iphoneDocumentViewport } from './iphoneDocumentViewport';
 import { registerArrange } from './arrangeView';
 import { registerFileTalk } from './fileTalk';
 import { registerSyncStatus } from './syncStatus';
@@ -317,6 +318,7 @@ export default class GvkitPlugin extends Plugin {
 		this.registerBlockLinkCommands();
 		registerToolbarMigration(this);
 		this.registerEditorExtension(gvkitEditorDecorations(editorLivePreviewField));
+		if (Platform.isIosApp && Platform.isPhone) this.registerEditorExtension(iphoneDocumentViewport());
 		void this.initializeDocumentActions(arrange.store, indexNavigation);
 
 		// Register reading-view support during plugin load, but keep the callback
