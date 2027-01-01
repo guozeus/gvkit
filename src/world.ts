@@ -127,16 +127,24 @@ export class WorldPanel {
 		this.entry.setAttribute('aria-pressed','false');
 	}
 
+	position() {
+		const host = this.panel?.parentElement;
+		if (!host) return;
+		const header = this.entry.closest<HTMLElement>('.view-header') ?? this.entry.closest<HTMLElement>('.gvkit-native-actions');
+		if (this.panel && header) {
+			this.panel.style.top = Math.max(header.offsetHeight, header.getBoundingClientRect().bottom - host.getBoundingClientRect().top) + 'px';
+		}
+	}
+
 	private async open() {
 		this.close();
 		const host = this.app.workspace.getMostRecentLeaf()?.view.containerEl;
-		const header = this.entry.closest<HTMLElement>('.view-header');
-		if (!host || !header || !host.contains(header)) return;
+		if (!host?.contains(this.entry)) return;
 		const token = this.generation;
 		const panel = this.panel = add(host,'section');
 		panel.className = 'gvkit-world';
 		panel.setAttribute('aria-label','看世界');
-		panel.style.top = Math.max(header.offsetHeight, header.getBoundingClientRect().bottom - host.getBoundingClientRect().top) + 'px';
+		this.position();
 		this.entry.setAttribute('aria-pressed','true');
 		panel.onkeydown = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); this.close(); this.entry.focus(); } };
 		const frame = add(panel,'div');

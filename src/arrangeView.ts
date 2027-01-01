@@ -796,7 +796,7 @@ export class ArrangeView extends ItemView {
 	private dateButton!: HTMLButtonElement;
 	private dateBar!: HTMLElement;
 	private searchButton!: HTMLButtonElement;
-	private moreButton!: HTMLButtonElement;
+	private arrangeMoreButton!: HTMLButtonElement;
 	private parentBar!: HTMLElement;
 	private parentError!: HTMLElement;
 	private choosingParent: { id: string | null; targets?: ArrangeBatchTarget[]; scroll: number; paneScrolls: { current?: DetailPaneSnapshot; parent?: DetailPaneSnapshot }; searchOpen: boolean; query: string; searchScroll: number } | null = null;
@@ -969,7 +969,7 @@ export class ArrangeView extends ItemView {
 		this.searchButton.hidden = !this.store.state.showHeaderSearch;
 		this.settingsButton = iconButton(header, '安排界面设置', 'settings', () => this.settings());
 		this.settingsButton.hidden = !this.store.state.showHeaderSettings;
-		this.moreButton = iconButton(header, '安排更多', 'more-horizontal', event => this.headerMenu(event));
+		this.arrangeMoreButton = iconButton(header, '安排更多', 'more-horizontal', event => this.headerMenu(event));
 		this.rewardsView = new ArrangeRewardsView(this.app, this.store, root, header);
 		this.register(() => this.rewardsView?.close());
 		// Use only this leaf's title slot. Unknown/hidden host layouts keep the thin local bar.
@@ -1667,7 +1667,7 @@ export class ArrangeView extends ItemView {
 		const bulkBusy=this.busy&&this.multi.size>0;
 		this.searchInput.disabled=bulkBusy;
 		this.completedButton.disabled=this.dateButton.disabled=bulkBusy;
-		this.settingsButton.disabled=this.moreButton.disabled=this.hierarchyButton.disabled=Boolean(this.choosingParent)||bulkBusy;
+		this.settingsButton.disabled=this.arrangeMoreButton.disabled=this.hierarchyButton.disabled=Boolean(this.choosingParent)||bulkBusy;
 	}
 	private multiFeedback(message:string,error=false):void {
 		const win=this.contentEl.ownerDocument.defaultView??window;
@@ -1784,7 +1784,7 @@ export class ArrangeView extends ItemView {
 		this.hierarchyButton.hidden = !this.store.state.showHeaderFilter;
 		this.searchButton.hidden = !this.store.state.showHeaderSearch;
 		this.settingsButton.hidden = !this.store.state.showHeaderSettings;
-		this.settingsButton.disabled = this.moreButton.disabled = Boolean(this.choosingParent) || initializing;
+		this.settingsButton.disabled = this.arrangeMoreButton.disabled = Boolean(this.choosingParent) || initializing;
 		this.hierarchyButton.disabled = Boolean(this.choosingParent) || initializing;
 		this.searchButton.disabled = initializing;
 		if (initializing) {
@@ -3146,7 +3146,7 @@ export class ArrangeView extends ItemView {
 		}
 		if (saved && parentRestored) this.showCreateTip('已新增下级，上级事项已恢复未完成');
 	}
-	private filterMenu(event: MouseEvent): void {
+	private filterMenu(event?: MouseEvent): void {
 		const menu = new Menu();
 		for (const [value, label] of [['all', '全部'], ['roots', '无上级'], ['leaves', '无下级']] as const) {
 			menu.addItem(entry => entry.setTitle(`${this.activeHierarchy === value ? '✓ ' : ''}${label}`).onClick(() => {
@@ -3164,24 +3164,41 @@ export class ArrangeView extends ItemView {
 				this.clearMultiForScope(); this.projectsOnly = !this.projectsOnly;
 				this.paintLists(); this.list.scrollTop = 0;
 			}));
-		menu.showAtMouseEvent(event);
+		if (event) menu.showAtMouseEvent(event);
+		else {
+			const anchor = this.arrangeMoreButton ?? this.contentEl;
+			const { left, bottom } = anchor.getBoundingClientRect();
+			menu.showAtPosition({ x: left, y: bottom }, anchor.ownerDocument);
+		}
+	}
+	onPaneMenu(menu: Menu, source: string): void {
+		super.onPaneMenu(menu, source);
+		if (source === 'more-options') this.addHeaderItems(menu);
 	}
 	private headerMenu(event: MouseEvent): void {
-		const facts = todayFacts(this.store.items, this.store.state);
 		const menu = new Menu();
-		menu.addItem(item => item.setTitle(facts.achieved ? '撤销今天基础特产投入达标' : '确认今天基础特产投入已达标').setIcon('sun').onClick(() => { this.tips.start(); void this.run(() => this.store.setAchieved(facts.day, !facts.achieved)); }));
-		menu.addItem(item => item.setTitle('事项筛选').setIcon('list-filter').onClick(() => this.filterMenu(event)));
-		if (this.searchButton.hidden) menu.addItem(item => item.setTitle('搜索事项').setIcon('search').onClick(() => this.toggleSearch()));
-		menu.addItem(item => item.setTitle('检查逾期事项').setIcon('calendar-clock').onClick(() => { this.tips.start(); this.setFilter('overdue'); }));
-		menu.addItem(item => item.setTitle('安排界面设置').setIcon('settings').onClick(() => { this.tips.start(); this.settings(); }));
-		menu.addItem(item => item.setTitle('复制手机快捷入口').setIcon('link').onClick(async () => {
+		this.addHeaderItems(menu, event);
+		menu.showAtMouseEvent(event);
+	}
+	private addHeaderItems(menu: Menu, event?: MouseEvent): void {
+		const add = (title: string, icon: string, run: () => void) => menu.addItem(item => {
+			item.setTitle(title).setIcon(icon);
+			if (this.arrangeMoreButton?.disabled) item.setDisabled(true);
+			else item.onClick(run);
+		});
+		const facts = todayFacts(this.store.items, this.store.state);
+		add(facts.achieved ? '撤销今天基础特产投入达标' : '确认今天基础特产投入已达标', 'sun', () => { this.tips.start(); void this.run(() => this.store.setAchieved(facts.day, !facts.achieved)); });
+		add('事项筛选', 'list-filter', () => this.filterMenu(event));
+		if (this.searchButton.hidden) add('搜索事项', 'search', () => this.toggleSearch());
+		add('检查逾期事项', 'calendar-clock', () => { this.tips.start(); this.setFilter('overdue'); });
+		add('安排界面设置', 'settings', () => { this.tips.start(); this.settings(); });
+		add('复制手机快捷入口', 'link', async () => {
 			this.tips.start();
 			try { await navigator.clipboard.writeText(`obsidian://gvkit-arrange?vault=${encodeURIComponent(this.app.vault.getName())}`); new Notice('已复制。iPhone 快捷指令使用“打开 URL”，再添加到主屏幕。'); }
 			catch { new Notice('无法复制，请使用命令面板“打开自御安排”'); }
-		}));
-		menu.addItem(item => item.setTitle('刷新').setIcon('refresh-cw').onClick(() => { this.tips.start(); void this.reload('manual_refresh'); }));
-		menu.addItem(item => item.setTitle('复制交互诊断（含配置 Trace）').setIcon('clipboard-list').onClick(() => { this.tips.start(); void this.copyInteractionDiagnostics(); }));
-		menu.showAtMouseEvent(event);
+		});
+		add('刷新', 'refresh-cw', () => { this.tips.start(); void this.reload('manual_refresh'); });
+		add('复制交互诊断（含配置 Trace）', 'clipboard-list', () => { this.tips.start(); void this.copyInteractionDiagnostics(); });
 	}
 	private async configureView(changes: Parameters<ArrangeStore['configure']>[0]): Promise<boolean> {
 		if (changes.showParentDetailPane === false && this.store.state.showParentDetailPane

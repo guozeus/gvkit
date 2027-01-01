@@ -52,16 +52,47 @@ export function syncState(sync: NativeSync | null | undefined, online = true): S
  } catch { return 'unknown'; }
 }
 
+function visibleEntry(button: HTMLElement) {
+ if (!button.getClientRects().length) return false;
+ const style = button.ownerDocument.defaultView?.getComputedStyle(button);
+ return style?.visibility !== 'hidden' && style?.pointerEvents !== 'none'
+  && button.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false;
+}
+
 // Selection belongs to the visible view, not to the movable header button.
 export function syncDirectorSelection(view: { containerEl: HTMLElement }) {
  const button = view.containerEl?.querySelector<HTMLElement>('.gvkit-director-entry');
  const open = 'isDirectorOpen' in view && view.isDirectorOpen === true;
  button?.setAttribute('aria-pressed', String(open));
  const fallback = view.containerEl?.querySelector<HTMLElement>('.gvkit-director-fallback');
- if (fallback) fallback.hidden = !open || !!button?.getClientRects().length;
+ if (fallback) fallback.hidden = !open || (!!button && visibleEntry(button));
 }
 
-/** A single native header control follows the active document on every device. */
+// Native chrome hides .view-actions and draws only registered host icons.
+// Keep the live status text, selection and badge together beside that reserved space.
+function nativeControls(header: HTMLElement, actions: HTMLElement, changed: () => void) {
+ const doc = header.ownerDocument;
+ const bar = doc.createElement('div');
+ bar.className = 'gvkit-native-actions';
+ actions.before(bar);
+ const left = header.querySelector<HTMLElement>('.view-header-left');
+ const fit = () => {
+  const css = doc.defaultView!.getComputedStyle(header);
+  const padding = (parseFloat(css.paddingLeft) || 0) + (parseFloat(css.paddingRight) || 0);
+  const right = Math.max(actions.offsetWidth, parseFloat(css.getPropertyValue('--native-header-actions-width')) || 0);
+  // Leave room for the title and the gaps between the four header groups.
+  const needed = padding + (left?.offsetWidth ?? 0) + right + bar.offsetWidth + 48 + 3 * (parseFloat(css.columnGap) || 0);
+  if (header.clientWidth && needed > header.clientWidth) {
+   if (header.nextElementSibling !== bar) header.after(bar);
+  } else if (actions.previousElementSibling !== bar) actions.before(bar);
+  changed();
+ };
+ const observer = new doc.defaultView!.ResizeObserver(fit);
+ for (const el of [header, left, actions, bar]) if (el) observer.observe(el);
+ return { actions, bar, fit, remove() { observer.disconnect(); bar.remove(); } };
+}
+
+/** One set of controls follows the active document on every device. */
 export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promise<void>): void {
  const app = plugin.app as SyncApp;
  const manager = app.internalPlugins;
@@ -74,6 +105,8 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
  let director: HTMLButtonElement | null = null;
  let world: WorldPanel | undefined;
  let paper: HTMLButtonElement | undefined;
+ let native: ReturnType<typeof nativeControls> | undefined;
+ let previous: { containerEl: HTMLElement } | undefined;
  let revision = 0;
  const badge = async () => {
   if (!director || !app.vault) return;
@@ -111,9 +144,17 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
    if (typeof sync?.on === 'function' && typeof sync.offref === 'function') statusRef = sync.on('status-change', refresh);
   }
   const view = app.workspace.getMostRecentLeaf()?.view;
-  const parent = view?.containerEl.querySelector<HTMLElement>('.view-header .view-actions')
-   ?? view?.containerEl.querySelector<HTMLElement>('.view-header');
+  const header = view?.containerEl.querySelector<HTMLElement>('.view-header');
+  const actions = header?.querySelector<HTMLElement>('.view-actions');
+  const useNative = header?.ownerDocument.body.matches('.is-phone.has-native-chrome');
+  if (native && (!useNative || native.actions !== actions)) { native.remove(); native = undefined; }
+  if (view && header && actions && useNative && !native) {
+   native = nativeControls(header, actions, () => { world?.position(); syncDirectorSelection(view); });
+  }
+  const parent = native?.bar ?? actions ?? header;
   if (paper && paper.parentElement !== parent) { world?.close(); paper.remove(); }
+  if (previous && previous !== view) { director?.remove(); syncDirectorSelection(previous); }
+  previous = view;
   if (!parent) { button?.remove(); director?.remove(); if (view) syncDirectorSelection(view); return; }
   const doc = parent.ownerDocument;
   if (!button) {
@@ -142,7 +183,6 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
     };
    }
    if (button.nextElementSibling !== director) button.after(director);
-   if (view) syncDirectorSelection(view);
   }
   if (app.vault) {
    if (!paper) {
@@ -165,6 +205,8 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
    button.title = `Obsidian Sync · ${presentation.text}`;
    button.setAttribute('aria-label', `${button.title}，查看同步日志或设置`);
   }
+  if (native) native.fit();
+  else if (view && director) syncDirectorSelection(view);
  };
  const listen = (doc: Document) => {
   plugin.registerDomEvent(doc, 'visibilitychange', refresh);
@@ -188,7 +230,18 @@ export function registerSyncStatus(plugin: Plugin, toggleDirector?: () => Promis
   }
   plugin.registerDomEvent(window, 'focus', () => { void badge(); });
  }
- listen(app.workspace.containerEl.ownerDocument);
- plugin.register(() => { disposed = true; world?.close(); paper?.remove(); detach(); button?.remove(); director?.remove(); });
+ const doc = app.workspace.containerEl.ownerDocument;
+ listen(doc);
+ let nativePhone = doc.body.matches('.is-phone.has-native-chrome');
+ const chrome = new doc.defaultView!.MutationObserver(() => {
+  const next = doc.body.matches('.is-phone.has-native-chrome');
+  if (nativePhone !== next) { nativePhone = next; refresh(); }
+ });
+ chrome.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+ plugin.register(() => {
+  disposed = true; chrome.disconnect(); native?.remove();
+  world?.close(); paper?.remove(); detach(); button?.remove(); director?.remove();
+  if (previous) syncDirectorSelection(previous);
+ });
  app.workspace.onLayoutReady(refresh);
 }

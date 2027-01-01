@@ -139,7 +139,7 @@ pinned: false
 			empty() {}, createSpan() { return node(); }, createEl() { return node(); }, addClass() {}, setAttribute() {} });
 		const list: any = { rows: [], scrollTop: 0, empty() { this.rows = []; }, createDiv() { return node(); } };
 		view.list = list;
-		view.directorBar = node(); view.settingsButton = node(); view.headline = node(); view.moreButton = node(); view.hierarchyButton = node(); view.searchButton = node();
+		view.directorBar = node(); view.settingsButton = node(); view.headline = node(); view.arrangeMoreButton = node(); view.hierarchyButton = node(); view.searchButton = node();
 		view.contentEl = { dataset: {} };
 		view.row = (_parent: unknown, item: any, _source: string, dailyGoal = false) => list.rows.push({ id: item.id, dailyGoal });
 		view.panes = () => []; view.pruneMulti = () => {}; view.syncMulti = () => {};

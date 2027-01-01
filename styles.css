@@ -609,6 +609,24 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-sync-status[data-state="synced"] [role="status"] { display: none; }
 .gvkit-sync-status[data-state="synced"] svg { width: var(--icon-size, 18px); height: var(--icon-size, 18px); }
 .gvkit-sync-status[data-state="error"], .gvkit-sync-status[data-state="disconnected"] { color: var(--text-error); }
+.gvkit-native-actions {
+ display: flex; flex: none; align-items: center; width: max-content; margin-inline-start: auto;
+ --icon-size: var(--icon-s, 18px);
+}
+.gvkit-native-actions > button.clickable-icon {
+ min-width: 36px; min-height: 36px; touch-action: manipulation; box-shadow: none;
+}
+.is-phone .view-header .gvkit-native-actions + .view-actions { margin-inline-start: 0; }
+body.is-android .view-header > .gvkit-native-actions { margin-inline-end: var(--native-header-actions-width, 0px); }
+body.has-native-chrome.is-phone.is-android .view-header-title-container:has(+ .gvkit-native-actions) { padding-inline-end: 0; }
+/* When the row no longer fits, put the fixed header's inset before the controls once. */
+.view-header + .gvkit-native-actions { margin-inline-end: var(--size-4-3, 12px); }
+.is-phone:is(.is-floating-nav, .auto-full-screen) .view-header + .gvkit-native-actions {
+ margin-top: max(var(--native-header-bottom, 0px), calc(var(--view-header-top-offset) + var(--view-header-height)));
+}
+.is-phone:is(.is-floating-nav, .auto-full-screen) .gvkit-native-actions + .view-content {
+ --view-top-spacing: 0px; --view-top-spacing-markdown: var(--size-4-2, 8px); --view-top-fade-mask: none;
+}
 
 .gvkit-sheet button, .gvkit-sheet a, .gvkit-sheet summary { touch-action: manipulation; }
 .gvkit-sheet strong { display: block; margin-top: .5em; }

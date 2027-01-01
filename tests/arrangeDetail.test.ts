@@ -11,7 +11,8 @@ import { isDeepStrictEqual } from 'node:util';
 // Real view + Store, disk-backed test Vault. No user information is accessed.
 const shim = `
 export class ItemView {
- constructor(leaf) { Object.assign(this, leaf); this.disposers=[]; }
+ constructor(leaf) { Object.assign(this, leaf); this.disposers=[]; this.moreButton={setMenuVersion(){}}; }
+ onPaneMenu(menu, source) { menu.addItem(item => item.setTitle('host-' + source)); }
  register(fn) { this.disposers.push(fn); } registerEvent(ref) { this.register(()=>ref.off?.()); }
  // Keep this long disk/UI fixture independent of the wall-clock minute repaint.
  registerInterval(id) { window.clearInterval(id); }
@@ -27,9 +28,10 @@ export class Modal {
  setTitle(title) { this.title=title; } open() { window.lastModal=this;document.body.append(this.contentEl); if(this.contentEl.classList.contains('gvkit-arrange-date-menu')) window.dateMenus=(window.dateMenus??0)+1; } close() { this.contentEl.remove(); this.onClose?.(); }
 }
 export class Menu {
- constructor(){this.entries=[];}
- addItem(fn){const entry={setTitle(v){this.title=v;return this},setIcon(){return this},setDisabled(){return this},onClick(fn){this.click=fn;return this}};fn(entry);this.entries.push(entry);return this;}
+ constructor(){this.entries=[];window.lastMenu=this;}
+ addItem(fn){const entry={setTitle(v){this.title=v;return this},setIcon(){return this},setDisabled(v){this.disabled=v;return this},onClick(fn){this.click=fn;return this}};fn(entry);this.entries.push(entry);return this;}
  showAtMouseEvent(event){(window.menus??=[]).push({entries:this.entries,x:event.clientX,y:event.clientY,type:event.constructor.name});}
+ showAtPosition(position){(window.menus??=[]).push({entries:this.entries,...position});}
 } export class Setting {
  constructor(el){this.el=el;this.controlEl=el;}
  setDesc(desc){this.desc=desc;return this;}
@@ -1067,16 +1069,34 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			await toggles['事项筛选'].change(true);
 			await toggles['安排界面设置'].change(true);
 			assert.deepEqual(visible(), [true, true, true]);
-			assert.deepEqual([...view.moreButton.parentElement.children].slice(-4).map(el => el.dataset.icon), ['list-filter', 'search', 'settings', 'more-horizontal']);
+			assert.deepEqual([...view.arrangeMoreButton.parentElement.children].slice(-4).map(el => el.dataset.icon), ['list-filter', 'search', 'settings', 'more-horizontal']);
 			await toggles['搜索'].change(false);
 			const reopened = new ArrangeStore(app); await reopened.load();
 			assert.deepEqual([reopened.state.showHeaderFilter, reopened.state.showHeaderSearch, reopened.state.showHeaderSettings], [true, false, true]);
 			await toggles['事项筛选'].change(false);
 			await toggles['安排界面设置'].change(false);
 			assert.deepEqual(visible(), [false, false, false]);
-			view.moreButton.click();
+			view.arrangeMoreButton.click();
 			const entries = window.menus.at(-1).entries;
 			for (const name of ['事项筛选', '搜索事项', '安排界面设置']) assert.ok(entries.some((e: any) => e.title === name));
+			assert.equal(typeof view.moreButton.setMenuVersion, 'function', 'host owns its native menu button');
+			const Menu = window.lastMenu.constructor;
+			const pane = new Menu(), tab = new Menu(), shown = window.menus.length;
+			view.onPaneMenu(pane, 'more-options');
+			view.onPaneMenu(tab, 'tab-header');
+			const titles = (items: any[]) => items.map(item => item.title);
+			assert.deepEqual(titles(tab.entries), ['host-tab-header']);
+			assert.deepEqual(titles(pane.entries), ['host-more-options', ...titles(entries)]);
+			assert.equal(window.menus.length, shown, 'system menu is populated in place');
+			view.arrangeMoreButton.disabled = true;
+			const locked = new Menu();
+			view.onPaneMenu(locked, 'more-options');
+			assert.deepEqual(titles(locked.entries), titles(pane.entries));
+			assert.ok(locked.entries.slice(1).every((entry: any) => entry.disabled && !entry.click));
+			view.arrangeMoreButton.disabled = false;
+			pane.entries.find((e: any) => e.title === '事项筛选').click();
+			assert.equal(window.menus.length, shown + 1);
+			assert.ok(titles(window.menus.at(-1).entries).includes('已交办 AI'));
 			entries.find((e: any) => e.title === '搜索事项').click();
 			assert.equal(view.searchBar.hidden, false);
 			return;
@@ -1164,13 +1184,40 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			const plugin = { app, manifest: { version: 'test' }, registerView() {}, addCommand() {}, addRibbonIcon() {},
 				registerObsidianProtocolHandler() {}, register: view.register.bind(view), registerEvent: view.registerEvent.bind(view),
 				registerDomEvent: view.registerDomEvent.bind(view) };
+			const nativePhone = !desktop && !ipad;
+			if (nativePhone) {
+				window.document.body.classList.add('is-phone', 'has-native-chrome');
+				const actions = hostHeader.createDiv('view-actions');
+				actions.style.visibility = 'hidden';
+				actions.append(hostHeader.querySelector('#native-more')!);
+			}
 			registerSyncStatus(plugin, registerArrange(plugin).toggleDirector);
 			const bot = host.querySelector<HTMLButtonElement>('.gvkit-director-entry')!;
 			const paper = host.querySelector<HTMLButtonElement>('.gvkit-world-entry')!;
 			assert.equal(bot.nextElementSibling, paper);
+			if (nativePhone) {
+				assert.equal(bot.parentElement?.className, 'gvkit-native-actions');
+				assert.equal(bot.parentElement?.nextElementSibling?.className, 'view-actions');
+				assert.equal(bot.previousElementSibling?.classList.contains('gvkit-sync-status'), true);
+			}
 			paper.click();
 			assert.equal(paper.getAttribute('aria-pressed'), 'true');
 			assert.ok(host.querySelector('.gvkit-world'));
+			if (nativePhone) {
+				const strip = bot.parentElement!;
+				Object.defineProperty(strip, 'offsetWidth', { value: 148 });
+				Object.defineProperty(hostHeader, 'clientWidth', { value: 320 });
+				hostHeader.getBoundingClientRect = () => ({ height: 44, bottom: 91 } as any);
+				strip.getBoundingClientRect = () => ({ bottom: 127 } as any);
+				hostHeader.style.setProperty('--native-header-actions-width', '156px');
+				events.get('layout-change')!();
+				assert.equal(hostHeader.nextElementSibling, strip);
+				assert.equal(host.querySelector<HTMLElement>('.gvkit-world')!.style.top, '127px');
+				hostHeader.style.setProperty('--native-header-actions-width', '90px');
+				events.get('layout-change')!();
+				assert.equal(strip.parentElement, hostHeader);
+				assert.equal(host.querySelector<HTMLElement>('.gvkit-world')!.style.top, '91px');
+			}
 			paper.click();
 			assert.equal(host.querySelector('.gvkit-world'), null);
 			assert.equal(view.list.scrollTop, 73);
@@ -1189,6 +1236,21 @@ async function exerciseView(director: boolean, itemLinks = false, headerMobile?:
 			assert.equal(bar.hidden, false); assert.equal(view.list.contains(bar), false);
 			const exit = bar.querySelector<HTMLButtonElement>('.gvkit-director-fallback')!;
 			assert.equal(exit.hidden, true);
+			if (nativePhone) {
+				await waitFor(() => bot.classList.contains('needs-owner'));
+				const space = root.querySelector('.gvkit-space-body')!.closest('details')!;
+				assert.equal(space.hidden, false);
+				assert.match(space.querySelector('summary')!.textContent!, /空间管理/);
+				space.querySelector('summary')!.click();
+				assert.equal(space.open, true);
+				space.querySelector('summary')!.click();
+				bot.parentElement!.style.visibility = 'hidden';
+				await view.refreshDirector();
+				assert.equal(exit.hidden, false, 'a hidden button with a layout rect cannot replace the exit');
+				bot.parentElement!.style.visibility = 'visible';
+				await view.refreshDirector();
+				assert.equal(exit.hidden, true);
+			}
 			assert.doesNotMatch(bar.textContent!,/关闭/);
 			assert.match(bar.textContent!,/运行正常.*上次检查/);
 			assert.equal(view.list.querySelector('.gvkit-director-health'),null);
