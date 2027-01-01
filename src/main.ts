@@ -27,6 +27,7 @@ import { decorateItemDocumentSection } from './itemDocumentCore';
 import { validCollabPath } from './collabBoardCore';
 import { registerAutoUpdate, runningVersion } from './autoUpdate';
 import { registerToolbarMigration } from './mobileToolbar';
+import { iphoneColorIcon } from './iphoneColorIcon';
 import { registerArrange } from './arrangeView';
 import { registerFileTalk } from './fileTalk';
 import { registerSyncStatus } from './syncStatus';
@@ -605,10 +606,17 @@ export default class GvkitPlugin extends Plugin {
 
 	private registerStyleCommands(): void {
 		for (const item of COLOR_ACTIONS) {
+			let icon = item.icon;
+			if (Platform.isIosApp && Platform.isPhone && item.action !== 'clear') {
+				// Native icon sources are cached by name. Keep command IDs and saved order intact.
+				icon = `gvkit-label-${item.action}`;
+				addIcon(icon, iphoneColorIcon(item.action));
+				this.register(() => removeIcon(icon));
+			}
 			this.addCommand({
 				id: `format-${item.action}`,
 				name: `标色：${item.title}`,
-				icon: item.icon,
+				icon,
 				editorCallback: (editor) => {
 					this.applyAction(editor, item.action);
 				},
