@@ -226,6 +226,15 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 /* The keyboard covers the home-indicator area; keep only the normal row inset. */
 .gvkit-arrange-keyboard-open .gvkit-arrange-composer { --gvkit-arrange-composer-inset: var(--gvkit-arrange-keyboard-gap, 7px); }
 .gvkit-arrange-mobile .gvkit-arrange-composer { border-radius: 16px 16px 0 0; }
+/* iPhone draws a separate 44pt close control 8pt from the right edge.
+ * Keep all actions together and clear of its hit target even if it persists. */
+.gvkit-arrange-composer.gvkit-iphone-keyboard {
+  --gvkit-iphone-keyboard-space: max(52px, calc(44px + env(safe-area-inset-right, 0px)));
+  padding-right: var(--gvkit-iphone-keyboard-space);
+}
+.gvkit-iphone-keyboard > :is(.gvkit-arrange-submit, .gvkit-arrange-assign, .gvkit-arrange-composer-date) {
+  translate: calc(0px - var(--gvkit-iphone-keyboard-space)) 0;
+}
 /* Keep the input surface opaque where the host normally fades its bottom 12px. */
 .is-mobile.gvkit-arrange-active .mod-root:has(.gvkit-arrange-keyboard-open) { mask-image: none; }
 .gvkit-arrange-keyboard-backdrop { position: fixed; bottom: 0; pointer-events: none; z-index: 2; }

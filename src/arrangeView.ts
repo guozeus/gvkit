@@ -1,3 +1,4 @@
+import { iphoneKeyboardButton } from './arrangeIphoneKeyboard';
 import { ArrangeNoteSearch, searchRanges } from './arrangeNoteSearch';
 import { executionPicker, holdForExecution } from './arrangeExecution';
 import { ArrangeTalk } from './arrangeTalk';
@@ -1179,8 +1180,16 @@ export class ArrangeView extends ItemView {
 		// iOS can keep visualViewport unchanged while Obsidian first adds a CSS
 		// keyboard inset, then shrinks the host. Reserve only the remaining overlap.
 		let restingHeight = ownerWindow.innerHeight;
+		const iphoneButton = Platform.isIosApp && Platform.isPhone ? iphoneKeyboardButton(this.app) : null;
+		let disposed = false, keyDetached = false;
+		this.register(() => {
+			disposed = true;
+			iphoneButton?.(false);
+			composer.classList.remove('gvkit-iphone-keyboard');
+		});
 		let composerWidth = this.input.offsetWidth;
 		const fit = () => {
+			if (disposed || this.closed) return;
 			const ownerWindow = root.ownerDocument.defaultView ?? window;
 			const viewport = ownerWindow.visualViewport;
 			const bounds = root.getBoundingClientRect();
@@ -1188,6 +1197,25 @@ export class ArrangeView extends ItemView {
 			const css = window.getComputedStyle(root);
 			const keyboard = Platform.isIosApp
 				? Math.max(0, parseFloat(css.getPropertyValue('--keyboard-height')) || 0) : 0;
+			root.classList.toggle('gvkit-arrange-keyboard-open', keyboard > 0);
+			const visibleBottom = Math.min(viewport ? viewport.height + viewport.offsetTop : ownerWindow.innerHeight,
+				keyboard > 0 ? ownerWindow.innerHeight - keyboard : Infinity);
+			const composerFocused = root.ownerDocument.activeElement === this.input;
+			const keyboardVisible = keyboard > 0 || visibleBottom < ownerWindow.innerHeight
+				|| ownerWindow.innerHeight < restingHeight;
+			if (iphoneButton) {
+				// Keep this space through blur and the closing animation, including when
+				// a native overlay outlives its toolbar. Reflow the draft after this change.
+				const reserve = keyboardVisible && root.ownerDocument.body.classList.contains('has-native-chrome');
+				const wasReserved = composer.classList.contains('gvkit-iphone-keyboard');
+				composer.classList.toggle('gvkit-iphone-keyboard', reserve);
+				const detached = iphoneButton(reserve && !dismiss.hidden &&
+					this.app.workspace.getActiveViewOfType(ArrangeView) === this);
+				if (reserve !== wasReserved || detached !== keyDetached) {
+					keyDetached = detached;
+					this.trace('keyboard.iphone', { reserve, detached, focus: this.focusRole(root.ownerDocument.activeElement) });
+				}
+			}
 			// Span host insets for the input and panel, retaining the list's original inset.
 			composer.style.marginLeft = `-${css.paddingLeft}`;
 			composer.style.marginRight = `-${css.paddingRight}`;
@@ -1201,12 +1229,6 @@ export class ArrangeView extends ItemView {
 				this.area.style.marginLeft = `-${css.paddingLeft}`; this.area.style.marginRight = `-${css.paddingRight}`;
 				this.list.style.paddingLeft = css.paddingLeft; this.list.style.paddingRight = css.paddingRight;
 			}
-			root.classList.toggle('gvkit-arrange-keyboard-open', keyboard > 0);
-			const visibleBottom = Math.min(viewport ? viewport.height + viewport.offsetTop : ownerWindow.innerHeight,
-				keyboard > 0 ? ownerWindow.innerHeight - keyboard : Infinity);
-			const composerFocused = root.ownerDocument.activeElement === this.input;
-			const keyboardVisible = keyboard > 0 || visibleBottom < ownerWindow.innerHeight
-				|| ownerWindow.innerHeight < restingHeight;
 			const expandDetail = Platform.isMobileApp && composerFocused && keyboardVisible;
 			root.classList.toggle('gvkit-arrange-composer-keyboard', expandDetail);
 			const active = root.ownerDocument.activeElement;
@@ -1230,6 +1252,12 @@ export class ArrangeView extends ItemView {
 				});
 			}
 		};
+		if (iphoneButton) {
+			for (const event of ['keyboardDidShow', 'keyboardDidHide']) {
+				ownerWindow.addEventListener(event, fit);
+				this.register(() => ownerWindow.removeEventListener(event, fit));
+			}
+		}
 		this.registerDomEvent(this.input, 'focus', fit);
 		this.registerDomEvent(root, 'focusin', fit);
 		this.registerDomEvent(root, 'focusout', () => ownerWindow.requestAnimationFrame(fit));

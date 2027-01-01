@@ -15,7 +15,7 @@ export class ItemView {
  registerInterval(id) { this.register(() => window.clearInterval(id)); }
  registerDomEvent(el, type, fn) { el.addEventListener(type, fn); this.register(() => el.removeEventListener(type, fn)); }
 }
-export const Platform = { isMobileApp: true, isIosApp: true };
+export const Platform = { isMobileApp: true, isIosApp: true, isPhone: true };
 export class Scope { register() {} }
 export class Modal {}
 export class Menu {}
@@ -88,7 +88,10 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 	const changeLeaf = () => leafCallbacks.forEach(fn => fn());
 	try {
 		const store = { load: async () => {}, refresh: async () => {}, enableRewards: async () => {}, rewards: [], isolatedItems: new Set(), v2: { pending: false }, facts: () => ({ day: '2026-10-26', x: 0, y: 0, remaining: 0, achieved: false, color: 'blue' }), items: [] as any[], directChildren(id: string) { return this.items.filter(item => item.parent === id); }, state: defaultArrangeState() };
+		const keyboardButton = { role: 'keyboard' };
+		const buttons = { slot: 'toolbar', buttons: [keyboardButton], setButtons(list: typeof keyboardButton[]) { this.buttons = list; } };
 		view = new module.exports.ArrangeView({ contentEl: root, app: {
+			mobileToolbar: { keyboardButton, buttons },
 			vault: { on: () => ({}) },
 			workspace: { getActiveViewOfType: () => active ? view : null, on: (_name: string, fn: () => void) => { leafCallbacks.push(fn); return {}; } },
 		} }, store);
@@ -167,8 +170,25 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 		assert.equal(backdrop.hidden, false);
 		assert.equal(backdrop.style.top, '577px');
 		assert.equal(backdrop.style.width, '440px');
+		const composer = input.parentElement!;
+		const avoidsClose = () => composer.classList.contains('gvkit-iphone-keyboard');
+		assert.equal(avoidsClose(), false, 'web toolbar does not consume extra space');
+		assert.equal(buttons.buttons[0], keyboardButton);
+		window.document.body.classList.add('has-native-chrome');
+		notifyResize();
+		assert.equal(avoidsClose(), true, 'reserve the floating native close target even when detached');
+		assert.equal(buttons.buttons.length, 0);
+		assert.equal(root.querySelector<HTMLButtonElement>('.gvkit-dismiss-keyboard')!.hidden, false);
 		active = false; changeLeaf(); assert.equal(backdrop.hidden, true, 'switching leaves hides decoration immediately');
+		assert.equal(buttons.buttons[0], keyboardButton, 'return the native key to other views');
 		active = true; changeLeaf(); assert.equal(backdrop.hidden, false);
+		assert.equal(buttons.buttons.length, 0, 'returning to the composer uses its own key');
+		delete (view.app as any).mobileToolbar;
+		notifyResize();
+		assert.equal(avoidsClose(), true, 'keep the submit target clear even when the toolbar API is absent');
+		view.app.mobileToolbar = { keyboardButton, buttons };
+		buttons.buttons = [keyboardButton];
+		notifyResize();
 		hostBottom = 578; notifyResize();
 		assert.equal(root.style.paddingBottom, '0px', 'explicit zero prevents the host CSS inset returning');
 		assert.equal(window.getComputedStyle(root).paddingBottom, '0px');
@@ -189,6 +209,8 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 		assert.equal(root.classList.contains('gvkit-arrange-keyboard-open'), false);
 		assert.equal(root.classList.contains('gvkit-arrange-composer-keyboard'), false, 'keyboard close restores panel sizing even while composer stays focused');
 		assert.equal(backdrop.hidden, true, 'keyboard close hides the background');
+		assert.equal(avoidsClose(), false, 'release the space on keyboard close');
+		assert.equal(buttons.buttons[0], keyboardButton);
 		assert.equal(input.value, '尚未提交的中文草稿');
 		assert.equal(root.querySelector('textarea'), input);
 		root.style.setProperty('--keyboard-height', '378px'); notifyResize();
@@ -208,6 +230,8 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 		assert.equal(root.classList.contains('gvkit-arrange-composer-keyboard'), false);
 		assert.equal(root.classList.contains('gvkit-arrange-detail-keyboard'), true, 'detail editing expands while keyboard occupies space');
 		assert.equal(title.selectionStart, 2, 'native caret placement survives');
+		assert.equal(buttons.buttons[0], keyboardButton, 'title has no GVKit dismiss action');
+		assert.equal(avoidsClose(), true, 'a draft remains submittable while editing the title');
 		title.dom.dispatchEvent(new window.Event('touchmove', { bubbles: true })); scroller.scrollTop = 60;
 		notifyResize();
 		assert.equal(title.selectionStart, 2, 'fitting never rewrites the native caret');
