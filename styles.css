@@ -226,15 +226,6 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 /* The keyboard covers the home-indicator area; keep only the normal row inset. */
 .gvkit-arrange-keyboard-open .gvkit-arrange-composer { --gvkit-arrange-composer-inset: var(--gvkit-arrange-keyboard-gap, 7px); }
 .gvkit-arrange-mobile .gvkit-arrange-composer { border-radius: 16px 16px 0 0; }
-/* iPhone draws a separate 44pt close control 8pt from the right edge.
- * Keep all actions together and clear of its hit target even if it persists. */
-.gvkit-arrange-composer.gvkit-iphone-keyboard {
-  --gvkit-iphone-keyboard-space: max(52px, calc(44px + env(safe-area-inset-right, 0px)));
-  padding-right: var(--gvkit-iphone-keyboard-space);
-}
-.gvkit-iphone-keyboard > :is(.gvkit-arrange-submit, .gvkit-arrange-assign, .gvkit-arrange-composer-date) {
-  translate: calc(0px - var(--gvkit-iphone-keyboard-space)) 0;
-}
 /* Keep the input surface opaque where the host normally fades its bottom 12px. */
 .is-mobile.gvkit-arrange-active .mod-root:has(.gvkit-arrange-keyboard-open) { mask-image: none; }
 .gvkit-arrange-keyboard-backdrop { position: fixed; bottom: 0; pointer-events: none; z-index: 2; }
@@ -260,6 +251,51 @@ body.gvkit-arrange-active .mobile-toolbar-options-container {
 .gvkit-arrange .gvkit-arrange-submit { position: absolute; bottom: calc(4px + var(--gvkit-arrange-composer-inset)); right: 8px; display: flex; align-items: center; justify-content: center; width: 40px; min-width: 40px; height: 40px; min-height: 40px; margin: 0; padding: calc((40px - var(--gvkit-arrange-submit-size, 24px)) / 2); border: 0; border-radius: 10px; background: var(--gvkit-arrange-submit-color, #2463b4); color: #fff; box-shadow: none; }
 .gvkit-arrange .gvkit-arrange-submit svg { flex-shrink: 0; width: var(--gvkit-arrange-submit-size, 24px); height: var(--gvkit-arrange-submit-size, 24px); }
 .gvkit-arrange .gvkit-arrange-submit[hidden] { display: none; }
+/* The native iPhone × sits 8pt from the keyboard and right edge. Keep the
+ * whole button row on its baseline, including the optional AI action. */
+.gvkit-arrange .gvkit-native-iphone {
+  --gvkit-iphone-slot: 0px;
+  --gvkit-iphone-edge: max(6px, var(--gvkit-arrange-composer-inset));
+  padding-block: 6px var(--gvkit-iphone-edge);
+}
+.gvkit-arrange .gvkit-native-iphone.gvkit-iphone-keyboard {
+  --gvkit-iphone-slot: max(52px, calc(44px + env(safe-area-inset-right, 0px)));
+}
+.gvkit-arrange .gvkit-arrange-composer.gvkit-native-iphone > :is(.gvkit-arrange-submit, .gvkit-arrange-assign, .gvkit-arrange-composer-date) {
+  bottom: calc(2px + var(--gvkit-iphone-edge));
+  right: calc(60px + var(--gvkit-iphone-slot));
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 0;
+  box-shadow: inset 0 1px 2px #ffffff80, 0 0 0 .5px var(--background-modifier-border-hover), 0 2px 6px #001d4610;
+}
+.gvkit-arrange .gvkit-arrange-composer.gvkit-native-iphone > .gvkit-arrange-submit {
+  right: calc(8px + var(--gvkit-iphone-slot));
+  padding: calc((44px - var(--gvkit-arrange-submit-size, 24px)) / 2);
+}
+.gvkit-arrange .gvkit-arrange-composer.gvkit-native-iphone > :is(.gvkit-arrange-assign, .gvkit-arrange-composer-date) {
+  background-color: color-mix(in srgb, var(--background-primary) 60%, transparent);
+}
+.gvkit-arrange .gvkit-arrange-composer.gvkit-native-iphone > .gvkit-arrange-assign:not([hidden]) ~ .gvkit-arrange-composer-date {
+  right: calc(112px + var(--gvkit-iphone-slot));
+}
+.gvkit-arrange .gvkit-arrange-composer.gvkit-native-iphone > textarea {
+  padding-inline: 16px calc(16px + var(--gvkit-iphone-slot));
+}
+.gvkit-arrange .gvkit-native-iphone:not(.gvkit-composer-stacked):has(.gvkit-arrange-composer-date:not([hidden])) > textarea {
+  padding-right: calc(116px + var(--gvkit-iphone-slot));
+}
+.gvkit-arrange .gvkit-native-iphone:not(.gvkit-composer-stacked):has(.gvkit-arrange-assign:not([hidden])) > textarea {
+  padding-right: calc(168px + var(--gvkit-iphone-slot));
+}
+.gvkit-arrange .gvkit-arrange-composer.gvkit-native-iphone.gvkit-composer-stacked {
+  padding-block: 0 calc(40px + var(--gvkit-iphone-edge));
+}
+.gvkit-arrange .gvkit-arrange-composer.gvkit-native-iphone.gvkit-composer-stacked > textarea {
+  padding-right: 16px;
+}
+
 .gvkit-arrange-divider { flex: 0 0 1px; position: relative; z-index: 5; background: var(--background-modifier-border); cursor: col-resize; touch-action: none; user-select: none; }
 .gvkit-arrange-divider::before { content: ''; position: absolute; inset: 0 -4px; }
 .gvkit-arrange-divider:hover, .gvkit-arrange-divider.is-resizing { background: var(--interactive-accent); }

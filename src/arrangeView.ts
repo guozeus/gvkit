@@ -1,4 +1,3 @@
-import { iphoneKeyboardButton } from './arrangeIphoneKeyboard';
 import { ArrangeNoteSearch, searchRanges } from './arrangeNoteSearch';
 import { executionPicker, holdForExecution } from './arrangeExecution';
 import { ArrangeTalk } from './arrangeTalk';
@@ -1101,14 +1100,14 @@ export class ArrangeView extends ItemView {
 		// Keep focus until click so the button stays under the finger.
 		dismiss.addEventListener('pointerdown', event => event.preventDefault());
 		this.input = composer.createEl('textarea', { attr: { rows: '1', placeholder: '想到就记…', 'aria-label': '新增事项' } });
+		const iphone = Platform.isIosApp && Platform.isPhone;
+		const nativeIphone = () => iphone && root.ownerDocument.body.classList.contains('has-native-chrome');
 		for (const type of ['focusin', 'focusout'] as const) this.registerDomEvent(root, type, event => {
-			if (event.target === this.input) {
-				dismiss.hidden = type === 'focusout';
-				// The left inset changes wrapping even when the textarea width stays fixed.
-				if (this.input.value) this.resizeComposer();
-			} else if (Platform.isMobileApp && event.target === this.currentPane?.body.editor.contentDOM) {
-				dismiss.hidden = type === 'focusout';
-			}
+			const input = event.target === this.input;
+			if (!input && !(Platform.isMobileApp && event.target === this.currentPane?.body.editor.contentDOM)) return;
+			// The native iPhone dismiss action works in both editors. Leave its toolbar untouched.
+			dismiss.hidden = type === 'focusout' || nativeIphone();
+			if (input && this.input.value) this.resizeComposer();
 		}, true);
 		this.createButton = iconButton(composer, '创建事项', 'arrow-up', () => { void this.create(); });
 		this.createButton.addClass('gvkit-arrange-submit');
@@ -1180,13 +1179,8 @@ export class ArrangeView extends ItemView {
 		// iOS can keep visualViewport unchanged while Obsidian first adds a CSS
 		// keyboard inset, then shrinks the host. Reserve only the remaining overlap.
 		let restingHeight = ownerWindow.innerHeight;
-		const iphoneButton = Platform.isIosApp && Platform.isPhone ? iphoneKeyboardButton(this.app) : null;
-		let disposed = false, keyDetached = false;
-		this.register(() => {
-			disposed = true;
-			iphoneButton?.(false);
-			composer.classList.remove('gvkit-iphone-keyboard');
-		});
+		let disposed = false;
+		this.register(() => { disposed = true; });
 		let composerWidth = this.input.offsetWidth;
 		const fit = () => {
 			if (disposed || this.closed) return;
@@ -1203,25 +1197,22 @@ export class ArrangeView extends ItemView {
 			const composerFocused = root.ownerDocument.activeElement === this.input;
 			const keyboardVisible = keyboard > 0 || visibleBottom < ownerWindow.innerHeight
 				|| ownerWindow.innerHeight < restingHeight;
-			if (iphoneButton) {
-				// Keep this space through blur and the closing animation, including when
-				// a native overlay outlives its toolbar. Reflow the draft after this change.
-				const reserve = keyboardVisible && root.ownerDocument.body.classList.contains('has-native-chrome');
-				const wasReserved = composer.classList.contains('gvkit-iphone-keyboard');
+			const native = nativeIphone();
+			const reserve = native && keyboardVisible;
+			const layoutChanged = composer.classList.contains('gvkit-native-iphone') !== native ||
+				composer.classList.contains('gvkit-iphone-keyboard') !== reserve;
+			if (layoutChanged) {
+				composer.classList.toggle('gvkit-native-iphone', native);
 				composer.classList.toggle('gvkit-iphone-keyboard', reserve);
-				const detached = iphoneButton(reserve && !dismiss.hidden &&
-					this.app.workspace.getActiveViewOfType(ArrangeView) === this);
-				if (reserve !== wasReserved || detached !== keyDetached) {
-					keyDetached = detached;
-					this.trace('keyboard.iphone', { reserve, detached, focus: this.focusRole(root.ownerDocument.activeElement) });
-				}
+				dismiss.hidden = native || !(composerFocused || root.ownerDocument.activeElement === this.currentPane?.body.editor.contentDOM);
+				this.trace('keyboard.iphone', { native, reserve, focus: this.focusRole(root.ownerDocument.activeElement) });
 			}
 			// Span host insets for the input and panel, retaining the list's original inset.
 			composer.style.marginLeft = `-${css.paddingLeft}`;
 			composer.style.marginRight = `-${css.paddingRight}`;
 			// Focusing a note doesn't rewrap the draft or require a list update.
 			const width = this.input.offsetWidth;
-			if (width !== composerWidth) {
+			if (layoutChanged || width !== composerWidth) {
 				composerWidth = width;
 				this.updateComposer();
 			}
@@ -1252,7 +1243,7 @@ export class ArrangeView extends ItemView {
 				});
 			}
 		};
-		if (iphoneButton) {
+		if (iphone) {
 			for (const event of ['keyboardDidShow', 'keyboardDidHide']) {
 				ownerWindow.addEventListener(event, fit);
 				this.register(() => ownerWindow.removeEventListener(event, fit));
@@ -1541,12 +1532,21 @@ export class ArrangeView extends ItemView {
 		const composer = this.input.parentElement!;
 		composer.style.height = window.getComputedStyle(composer).height;
 		this.input.style.height = '0';
+		// Measure the compact row before expanding. A sentence that fits only at
+		// full width must stay stacked on repeated resize / input events.
+		const canStack = composer.classList.contains('gvkit-native-iphone') && !this.createButton.hidden;
+		if (composer.classList.contains('gvkit-composer-stacked') && (!canStack || this.input.scrollHeight <= minimum + 1)) {
+			composer.classList.remove('gvkit-composer-stacked');
+		}
+		const stacked = canStack && this.input.scrollHeight > minimum + 1;
+		composer.classList.toggle('gvkit-composer-stacked', stacked);
 		const height = Math.min(maximum, Math.max(minimum, this.input.scrollHeight));
 		this.input.style.height = `${height}px`;
 		composer.style.height = '';
 		this.input.style.overflowY = this.input.scrollHeight > height ? 'auto' : 'hidden';
 		// Keep the mobile panel's visible height while its bottom follows the composer.
-		this.contentEl.style.setProperty('--gvkit-arrange-composer-growth', `${Math.max(0, height - minimum)}px`);
+		// The button row adds 40px below the text and releases 6px above it.
+		this.contentEl.style.setProperty('--gvkit-arrange-composer-growth', `${Math.max(0, height - minimum) + (stacked ? 34 : 0)}px`);
 	}
 	private async run(action: () => Promise<unknown>): Promise<boolean> {
 		if (this.busy) return false;

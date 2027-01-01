@@ -176,19 +176,45 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 		assert.equal(buttons.buttons[0], keyboardButton);
 		window.document.body.classList.add('has-native-chrome');
 		notifyResize();
-		assert.equal(avoidsClose(), true, 'reserve the floating native close target even when detached');
-		assert.equal(buttons.buttons.length, 0);
-		assert.equal(root.querySelector<HTMLButtonElement>('.gvkit-dismiss-keyboard')!.hidden, false);
+		const dismiss = root.querySelector<HTMLButtonElement>('.gvkit-dismiss-keyboard')!;
+		assert.equal(avoidsClose(), true);
+		assert.equal(dismiss.hidden, true, 'native iPhone has only the host dismiss button');
+		assert.deepEqual(buttons.buttons, [keyboardButton]);
 		active = false; changeLeaf(); assert.equal(backdrop.hidden, true, 'switching leaves hides decoration immediately');
-		assert.equal(buttons.buttons[0], keyboardButton, 'return the native key to other views');
+		assert.equal(buttons.buttons[0], keyboardButton);
 		active = true; changeLeaf(); assert.equal(backdrop.hidden, false);
-		assert.equal(buttons.buttons.length, 0, 'returning to the composer uses its own key');
+		assert.equal(dismiss.hidden, true);
 		delete (view.app as any).mobileToolbar;
 		notifyResize();
-		assert.equal(avoidsClose(), true, 'keep the submit target clear even when the toolbar API is absent');
-		view.app.mobileToolbar = { keyboardButton, buttons };
-		buttons.buttons = [keyboardButton];
+		assert.equal(avoidsClose(), true, 'reserve space without a private toolbar API');
+		assert.equal(dismiss.hidden, true);
+		window.document.body.classList.remove('has-native-chrome');
 		notifyResize();
+		assert.equal(dismiss.hidden, false, 'GVKit is the fallback when native controls are off');
+		window.document.body.classList.add('has-native-chrome');
+		notifyResize();
+		// Simulate text that fits only when the actions have their own row.
+		const stacked = () => composer.classList.contains('gvkit-composer-stacked');
+		const before = input.getAttribute('style');
+		input.style.lineHeight = '24px'; input.style.padding = '12px';
+		let compact = 2, full = 1;
+		Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => 24 + 24 * (stacked() ? full : compact) });
+		for (let i = 0; i < 3; i++) {
+			view.resizeComposer();
+			assert.equal(stacked(), true, 'repeat layout must not oscillate');
+			assert.equal(input.style.height, '48px');
+		}
+		compact = 10; full = 8;
+		view.resizeComposer();
+		assert.equal(input.style.height, '168px', 'the six-row limit still applies');
+		assert.equal(input.style.overflowY, 'auto');
+		compact = full = 1;
+		view.resizeComposer();
+		assert.equal(stacked(), false, 'editing back to a short draft restores the compact row');
+		assert.equal(input.style.overflowY, 'hidden');
+		Reflect.deleteProperty(input, 'scrollHeight');
+		input.setAttribute('style', before ?? '');
+		view.app.mobileToolbar = { keyboardButton, buttons };
 		hostBottom = 578; notifyResize();
 		assert.equal(root.style.paddingBottom, '0px', 'explicit zero prevents the host CSS inset returning');
 		assert.equal(window.getComputedStyle(root).paddingBottom, '0px');
@@ -236,6 +262,13 @@ test('keyboard compensation follows delayed host resize, preserves draft, and cl
 		notifyResize();
 		assert.equal(title.selectionStart, 2, 'fitting never rewrites the native caret');
 		title.blur();
+		view.currentPane.preview.click();
+		const note = view.currentPane.body.editor.contentDOM;
+		assert.equal(window.document.activeElement === note, true);
+		assert.equal(dismiss.hidden, true, 'native iPhone note uses the same single dismiss action');
+		assert.equal(buttons.buttons[0], keyboardButton);
+		note.blur();
+		assert.equal(view.detail.hidden, false);
 		scroller.scrollTop = 240; // Opening details positioned the newest child here.
 		input.focus();
 		assert.equal(root.classList.contains('gvkit-arrange-composer-keyboard'), true);
