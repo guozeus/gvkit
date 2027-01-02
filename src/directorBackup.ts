@@ -5,14 +5,14 @@ const local = 'gvkit.backup.choices.v1';
 type Choice = 'include' | 'skip';
 type Change = { id:string; rev:string; choice:Choice };
 type Row = Omit<Change,'choice'> & { choice:Choice|''; name:string; path:string; kind:string; alert:string;
- note:string; reason:string; scope:string; group:string; size:number; limited:boolean; coverageLost?:boolean; reviewNote?:string; pending:boolean; changed:boolean; covered:boolean };
+ note:string; reason:string; scope:string; group:string; size:number; limited:boolean; coverageLost?:boolean; reviewNote?:string; newImportant?:boolean; pending:boolean; changed:boolean; covered:boolean };
 type View = { v:1; errors?:number; updated:number; items:Row[]; history:string[]; batches?:{id:string; changes:Change[]}[]; issues?:string[]; receipts:Record<string,string>; unconfirmed:number };
 const token = (s:unknown) => typeof s==='string' && /^[a-f0-9]{32}$/.test(s);
 const label = {include:'纳入',skip:'暂不备份'};
 const sections=['需你确认','需技术处理','可选补充','已选择，待启用','已纳入周包范围','暂不备份'] as const;
 function section(x:Row):typeof sections[number] {
  if(x.alert || x.coverageLost) return '需技术处理';
- if(x.choice && x.pending) return '需你确认';
+ if((x.choice || x.newImportant) && x.pending) return '需你确认';
  if(x.choice==='skip') return '暂不备份';
  if(x.choice==='include') return '已选择，待启用';
  return x.covered?'已纳入周包范围':'可选补充';
@@ -30,6 +30,7 @@ function parse(raw:string):View {
     || !v.items.every((x:Row)=>token(x.id)&&token(x.rev)&&['','include','skip'].includes(x.choice)
       && [x.name,x.path,x.kind,x.alert,x.note,x.reason,x.scope,x.group].every(s=>typeof s==='string')
       && (x.coverageLost===undefined||typeof x.coverageLost==='boolean')&&(x.reviewNote===undefined||typeof x.reviewNote==='string')
+      &&(x.newImportant===undefined||typeof x.newImportant==='boolean')
       && [x.limited,x.pending,x.changed,x.covered].every(b=>typeof b==='boolean')&&Number.isSafeInteger(x.size))) throw Error();
  return v;
 }
@@ -185,9 +186,12 @@ export class DirectorBackup {
   add(detail,'div',x.path+' · '+size(x),'gvkit-weekly-hint');
   add(detail,'div',[x.scope,x.note].filter(Boolean).join('。'));
   add(detail,'div',[intent,x.group?'周包 · '+x.group:'',coverage].filter(Boolean).join(' · '));
-  if(section(x)==='需你确认') add(detail,'div',(x.reviewNote||'资料范围已变化。')+'请核对原选择是否仍适用。','gvkit-backup-alert');
+  if(section(x)==='需你确认') add(detail,'div',x.choice?
+   (x.reviewNote||'资料范围已变化。')+'请核对原选择是否仍适用。':
+   '新发现的重要资料尚未整体列入周包。请决定是否登记纳入。不选就维持现状。','gvkit-backup-alert');
   if(!risk&&x.reason) add(detail,'div',x.reason,'gvkit-weekly-hint');
   if(c&&c.rev!==x.rev) add(detail,'div','原选 '+label[c.choice]+'，请重新确认','gvkit-backup-alert');
+  if(risk&&!c) return;
   const actions=add(detail,'div','','gvkit-backup-actions');
   for(const choice of ['include','skip'] as const) {
    const selected=c?.choice===choice&&c.rev===x.rev;

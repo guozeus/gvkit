@@ -93,6 +93,14 @@ test('正常迁移不催选，技术问题与可选补充分开，只有原意�
   Object.assign(items[0],{alert:'来源未找到'});await panel.refresh();
   assert.match(group('需技术处理').textContent,/已登记暂不备份/);
   assert.equal(group('需你确认'),undefined);
+  assert.equal(group('需技术处理').querySelectorAll('button').length,0);
+  Object.assign(items[42],{newImportant:true});await panel.refresh();
+  assert.match(badge,/需你确认 1/);
+  assert.match(group('需你确认').textContent,/示例项目42.*重要资料.*不选就维持现状/);
+  assert.equal(group('需你确认').querySelectorAll('button').length,2);
+  Object.assign(items[42],{newImportant:false,pending:false,choice:'include'});await panel.refresh();
+  assert.equal(group('需你确认'),undefined);
+  assert.match(group('已选择，待启用').textContent,/示例项目42/);
   assert.equal(writes,0);
  } finally {win.happyDOM.abort();}
 });
