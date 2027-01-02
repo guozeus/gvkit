@@ -109,10 +109,10 @@ class DocumentViewport {
 		}
 	}
 
-	private restore = () => this.adjust();
+	private restore = () => this.origin !== null && this.adjust();
 
 	private adjust(keyboardTop?: number, previousBottom?: number): boolean {
-		if (this.origin === null || !this.active()) return false;
+		if (!this.active()) return false;
 		const sel = document.getSelection();
 		if (!sel?.rangeCount || !sel.isCollapsed || !this.view.contentDOM.contains(sel.anchorNode)) return false;
 		const node = sel.anchorNode;
@@ -128,20 +128,22 @@ class DocumentViewport {
 		const bottom = Math.min(box.bottom, offset + (viewport?.height ?? window.innerHeight),
 			keyboardTop ?? Math.min(window.innerHeight - this.keyboardHeight, toolbar?.height ? toolbar.top : Infinity));
 		const height = (line && parseFloat(getComputedStyle(line).lineHeight)) || this.view.defaultLineHeight;
-		const target = this.origin + box.top - offset;
+		const target = this.origin === null ? sc.scrollTop : this.origin + box.top - offset;
 		const moved = sc.scrollTop - target;
 		const delta = caretScroll(top, bottom, caret.top + moved, caret.bottom + moved, height, previousBottom);
-		this.origin += delta;
+		if (this.origin !== null) this.origin += delta;
 		if (Math.abs(moved - delta) >= 0.5) sc.scrollTop = target + delta;
 		return true;
 	}
 
-	scroll(head: number, nearest: boolean): boolean {
+	scroll(head: number, nearest: boolean, yMargin: number): boolean {
 		if (!nearest || head !== this.view.state.selection.main.head) {
 			this.release();
 			return false;
 		}
-		return this.restore();
+		// Obsidian rechecks the current caret with zero margin on resize, even
+		// long after typing. Use the current position without rearming the guard.
+		return yMargin === 0 ? this.adjust() : this.restore();
 	}
 
 	destroy(): void {
@@ -153,6 +155,6 @@ class DocumentViewport {
 export function iphoneDocumentViewport() {
 	return ViewPlugin.fromClass(DocumentViewport, {
 		provide: plugin => EditorView.scrollHandler.of((view, range, options) =>
-			view.plugin(plugin)?.scroll(range.head, range.empty && options.x === 'nearest' && options.y === 'nearest') ?? false),
+			view.plugin(plugin)?.scroll(range.head, range.empty && options.x === 'nearest' && options.y === 'nearest', options.yMargin) ?? false),
 	});
 }

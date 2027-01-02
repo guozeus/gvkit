@@ -55,9 +55,19 @@ test('input cancels repeated external scrolling and immediately respects the nex
 		}
 		sc.dispatchEvent(new Event('touchstart', { bubbles: true }));
 		assert.equal(move(202), 202); // 6px above the toolbar
+		// A delayed host resize requests zero-margin scrolling even when the
+		// input guard has ended. Keep the latest visible line, then let go.
+		const reveal = (yMargin: number) => view.state.facet(EditorView.scrollHandler).some(handler =>
+			handler(view, view.state.selection.main, { x: 'nearest', y: 'nearest', xMargin: 5, yMargin }));
+		assert.equal(reveal(0), true);
+		assert.equal(sc.scrollTop, 202);
+		assert.equal(reveal(5), false);
+		assert.equal(move(230), 230);
+		assert.equal(move(202), 202);
 		input('insertText');
 		assert.equal(move(216), 202);
 		win.dispatchEvent(new Event('keyboardWillHide'));
+		assert.equal(reveal(0), false);
 		input('insertText');
 		assert.equal(move(216), 216);
 	} finally {

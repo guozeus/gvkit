@@ -652,6 +652,12 @@ button.gvkit-sync-status { display: inline-flex; flex: 0 0 auto; align-items: ce
 .gvkit-native-actions > button.clickable-icon {
  min-width: 36px; min-height: 36px; touch-action: manipulation; box-shadow: none;
 }
+/* Keep the strip's fit independent of sync state. Four characters fit beside
+   the icon and longer labels use two lines inside the existing 36px row. */
+.is-ios.is-phone .workspace-leaf-content[data-type="markdown"] .gvkit-native-actions > button.gvkit-sync-status {
+ width: calc(4em + 14px + 2px + 2px); height: 36px; padding-inline: 1px; gap: 2px;
+ white-space: normal; text-wrap: balance; line-height: 14px; text-align: center;
+}
 .is-phone .view-header .gvkit-native-actions + .view-actions { margin-inline-start: 0; }
 body.is-android .view-header > .gvkit-native-actions { margin-inline-end: var(--native-header-actions-width, 0px); }
 body.has-native-chrome.is-phone.is-android .view-header-title-container:has(+ .gvkit-native-actions) { padding-inline-end: 0; }
